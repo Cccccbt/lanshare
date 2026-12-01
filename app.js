@@ -95,15 +95,51 @@ const DID = store.get('ls_did', '') || (() => { const d = rid(12); store.set('ls
 // ---------- 角色：显示二维码的一方（host，一般是电脑）/ 扫码连接的一方（guest，一般是手机） ----------
 let myHostId = store.get('ls_hostid', '');
 if (!/^ls-[a-z0-9]{16}$/.test(myHostId)) { myHostId = 'ls-' + rid(16); store.set('ls_hostid', myHostId); }
+const cleanUrl = () => location.pathname + location.search;
 const hashParams = new URLSearchParams(location.hash.slice(1));
-let hostId = hashParams.get('c') || store.get('ls_paired', '');
-if (hostId === myHostId) { hostId = ''; store.del('ls_paired'); history.replaceState(null, '', location.pathname + location.search); }
-if (hashParams.get('c') && hostId) store.set('ls_paired', hostId);
+const hashHost = hashParams.get('c') || '';
+// 解除过配对的电脑：再打开它的配对链接（比如主屏幕图标）时先问一下，不悄悄重新配对
+let unpairedFrom = store.get('ls_unpaired', []);
+if (!Array.isArray(unpairedFrom)) unpairedFrom = [];
+// 配对信息 {host: 电脑的编号, key: 电脑发给这台设备的配对密钥, name: 电脑名字}
+let pairing = store.get('ls_pairing', null);
+if (!pairing || !pairing.host) { const old = store.get('ls_paired', ''); pairing = old ? { host: old, key: '' } : null; }
+store.del('ls_paired');
+let repairOffer = '';
+if (hashHost && hashHost !== myHostId && !(pairing && pairing.host === hashHost)) {
+  if (unpairedFrom.includes(hashHost)) repairOffer = hashHost;
+  else pairing = { host: hashHost, key: '' };
+}
+if (pairing && pairing.host === myHostId) pairing = null;
+const savePairing = () => { if (pairing) store.set('ls_pairing', pairing); else store.del('ls_pairing'); };
+savePairing();
+const hostId = pairing ? pairing.host : '';
 const role = hostId ? 'guest' : 'host';
-if (role === 'guest' && !location.hash) history.replaceState(null, '', location.pathname + location.search + '#c=' + hostId);
+if (role === 'guest' && hashHost !== hostId) history.replaceState(null, '', cleanUrl() + '#c=' + hostId);
+if (role === 'host' && hashHost && !repairOffer) history.replaceState(null, '', cleanUrl());
 document.documentElement.classList.add('role-' + role, IS_MOBILE ? 'is-mobile' : 'is-desktop');
 
-const pairUrl = () => location.origin + location.pathname + location.search + '#c=' + myHostId;
+const pairUrl = () => location.origin + cleanUrl() + '#c=' + myHostId;
+function forgetHost(h) {
+  unpairedFrom = unpairedFrom.filter(x => x !== h).concat([h]).slice(-20);
+  store.set('ls_unpaired', unpairedFrom);
+}
+// 页面刷新后显示一条提示
+function flash(msg) { try { sessionStorage.setItem('ls_flash', msg); } catch (e) {} }
+function reloadWith(msg, hash) {
+  if (msg) flash(msg);
+  history.replaceState(null, '', cleanUrl() + (hash ? '#c=' + hash : ''));
+  location.reload();
+}
+
+// 电脑端：已配对的设备 {设备编号: {name, key, since, last}}
+let devices = store.get('ls_devices', {});
+if (!devices || typeof devices !== 'object' || Array.isArray(devices)) devices = {};
+const saveDevices = () => store.set('ls_devices', devices);
+// 离线时解除了配对：等对方在线时再通知它
+let notices = store.get('ls_notices', []);
+if (!Array.isArray(notices)) notices = [];
+const saveNotices = () => store.set('ls_notices', notices);
 
 // ---------- 设置（电脑端） ----------
 const settings = Object.assign({ autoCopy: true, autoDownload: true, notify: false }, store.get('ls_settings', {}));
@@ -311,6 +347,7 @@ function startPeer() {
     serverOk = true; idTakenTries = 0; fatal = '';
     setStatus();
     if (role === 'guest') connectHost();
+    deliverNotices();
   });
   peer.on('connection', c => { if (role === 'host') acceptConn(c); else c.close(); });
   peer.on('disconnected', () => {
@@ -324,7 +361,10 @@ function onPeerError(err) {
   const type = err && err.type;
   console.warn('[peer]', type, err);
   if (type === 'peer-unavailable') {           // 电脑那边没打开网站
-    connecting = false; hostOffline = true; setStatus(); retry(5000); return;
+    if (role === 'guest' && String(err.message || '').includes(hostId)) {
+      connecting = false; hostOffline = true; setStatus(); retry(5000);
+    }
+    return;
   }
   if (type === 'unavailable-id') {             // 刚刷新，服务器还没释放旧连接；或者另一个标签页也开着
     idTakenTries++;
@@ -350,7 +390,7 @@ function connectHost() {
   if (peer.disconnected) { try { peer.reconnect(); } catch (e) { startPeer(); } return; }
   if (openConns().length || connecting) return;
   connecting = true; setStatus();
-  const c = peer.connect(hostId, { reliable: true, serialization: 'raw', metadata: { did: DID, name: ME } });
+  const c = peer.connect(hostId, { reliable: true, serialization: 'raw', metadata: { did: DID, name: ME, key: pairing.key || '' } });
   const to = setTimeout(() => { if (!c.open) { connecting = false; try { c.close(); } catch (e) {} setStatus(); retry(3000); } }, 15000);
   c.on('open', () => {
     clearTimeout(to); connecting = false; hostOffline = false;
@@ -362,18 +402,91 @@ function connectHost() {
   c.on('error', e => console.warn('[conn]', e));
 }
 
+const sendRaw = (c, obj) => { try { c.send(JSON.stringify(obj)); } catch (e) {} };
+const closeLater = (c, ms) => setTimeout(() => { try { c.close(); } catch (e) {} }, ms);
+
 function acceptConn(c) {
   const md = c.metadata || {};
+  const did = String(md.did || c.peer).slice(0, 40);
+  const key = String(md.key || '');
+  const name = String(md.name || '设备').slice(0, 40);
   c.on('open', () => {
-    const key = String(md.did || c.peer);
-    const old = conns.get(key);
+    const dev = devices[did];
+    if (md.unpair) {                         // 对方之前离线时解除了配对，现在来通知
+      if (dev && (!key || dev.key === key)) {
+        delete devices[did]; saveDevices(); renderPeers(); setStatus();
+        toast(name + ' 已解除配对');
+      }
+      sendRaw(c, { t: 'unpair-ok' }); closeLater(c, 400);
+      return;
+    }
+    if (key && (!dev || dev.key !== key)) {  // 这台设备已被移除（或电脑换过二维码），告诉它
+      sendRaw(c, { t: 'unpaired', reason: 'removed' }); closeLater(c, 800);
+      return;
+    }
+    let newKey = '';
+    if (!dev || !key) { newKey = rid(16); devices[did] = { name, key: newKey, since: Date.now() }; }
+    devices[did].name = name; devices[did].last = Date.now(); saveDevices();
+    const old = conns.get(did);
     if (old && old.conn !== c) { old.replaced = true; try { old.conn.close(); } catch (e) {} }
-    const st = attach(c, key, String(md.name || '设备').slice(0, 40));
+    const st = attach(c, did, name);
     send(st, { t: 'hello', name: ME });
+    if (newKey) { send(st, { t: 'paired', key: newKey }); toast(name + ' 已配对'); }
     flushWaiting(st);
     renderPeers(); setStatus();
   });
   c.on('error', e => console.warn('[conn]', e));
+}
+
+// 电脑端：移除一台设备
+function removeDevice(did) {
+  const d = devices[did]; if (!d) return;
+  if (!confirm('移除「' + d.name + '」？它需要重新扫码才能再连上。')) return;
+  delete devices[did]; saveDevices();
+  const st = conns.get(did);
+  if (st && st.conn.open) { send(st, { t: 'unpaired', reason: 'removed' }); closeLater(st.conn, 800); }
+  renderPeers(); setStatus();
+  toast('已移除 ' + d.name);
+}
+
+// 手机端：自己解除配对。在线就当场告诉电脑；不在线就记下来，等电脑在线时再通知
+async function unpairSelf() {
+  if (!confirm('解除和这台电脑的配对？')) return;
+  const live = openConns()[0];
+  let acked = false;
+  if (live) {
+    acked = await new Promise(res => {
+      live.onUnpairOk = () => res(true);
+      send(live, { t: 'unpair' });
+      setTimeout(() => res(false), 2000);
+    });
+  }
+  if (!acked) { notices.push({ host: hostId, did: DID, key: pairing.key || '', t: Date.now() }); saveNotices(); }
+  forgetHost(hostId);
+  pairing = null; savePairing();
+  reloadWith(acked ? '已解除配对，电脑那边也同步移除了。' : '已解除配对。电脑现在不在线，下次它在线时会自动同步。');
+}
+
+// 把离线时的“解除配对”补发给对方（任何时候页面开着都会尝试）
+let noticeBusy = false;
+function deliverNotices() {
+  if (noticeBusy || !notices.length || !peer || peer.destroyed || peer.disconnected || !serverOk) return;
+  const n = notices[0];
+  if (Date.now() - n.t > 30 * 864e5) { notices.shift(); saveNotices(); return; }
+  noticeBusy = true;
+  const c = peer.connect(n.host, { reliable: true, serialization: 'raw', metadata: { did: n.did, key: n.key, unpair: true } });
+  let to = null;
+  const done = ok => {
+    if (!noticeBusy) return;
+    noticeBusy = false; clearTimeout(to);
+    notices = notices.filter(x => x !== n);
+    if (!ok) notices.push(n);     // 对方不在线：排到最后，下次再试
+    saveNotices();
+    try { c.close(); } catch (e) {}
+  };
+  to = setTimeout(() => done(false), 12000);
+  c.on('data', d => { try { if (JSON.parse(d).t === 'unpair-ok') done(true); } catch (e) {} });
+  c.on('error', () => done(false));
 }
 
 function attach(c, key, name) {
@@ -390,6 +503,7 @@ function attach(c, key, name) {
 
 function onClose(st) {
   if (conns.get(st.key) === st) conns.delete(st.key);
+  if (role === 'host' && devices[st.key]) { devices[st.key].last = Date.now(); saveDevices(); }
   if (st.rx) { if (!st.rx.skip) update(st.rx.id, { status: 'failed' }); st.rx = null; }
   renderPeers(); setStatus();
   if (role === 'guest') retry(1500);
@@ -449,6 +563,28 @@ function handleMsg(st, m) {
     }
     case 'clip-req': answerClipRequest(st); break;
     case 'notice': toast(String(m.text || ''), !!m.bad); break;
+    // ---- 配对同步 ----
+    case 'paired':        // 电脑发来这台设备的配对密钥
+      if (role === 'guest' && pairing) { pairing.key = String(m.key || ''); pairing.name = st.name; savePairing(); }
+      break;
+    case 'unpair':        // 手机说它解除配对了（电脑端）
+      if (role === 'host') {
+        const d = devices[st.key];
+        delete devices[st.key]; saveDevices();
+        send(st, { t: 'unpair-ok' }); closeLater(st.conn, 400);
+        renderPeers(); setStatus();
+        toast((d ? d.name : st.name) + ' 已解除配对');
+      }
+      break;
+    case 'unpair-ok': if (st.onUnpairOk) st.onUnpairOk(); break;
+    case 'unpaired':      // 电脑把这台设备移除了，或者换了二维码（手机端）
+      if (role === 'guest') {
+        forgetHost(hostId);
+        pairing = null; savePairing();
+        reloadWith(m.reason === 'reset' ? '电脑换了新的二维码，已解除配对。需要重新扫码。'
+          : '电脑已经把这台设备移除了。要重新配对，再扫一次电脑上的二维码。');
+      }
+      break;
   }
 }
 
@@ -599,7 +735,8 @@ function setStatus() {
   if (fatal) text = '出错了';
   else if (role === 'host') {
     if (live.length) { ok = true; text = '已连接 ' + live.map(x => x.name).join('、'); }
-    else text = serverOk ? '等待手机扫码' : '正在连接配对服务器…';
+    else if (!serverOk) text = '正在连接配对服务器…';
+    else text = Object.keys(devices).length ? '等待手机打开网页' : '等待手机扫码';
   } else {
     if (live.length) { ok = true; text = '已连接 ' + live[0].name; }
     else if (hostOffline) text = '电脑那边没打开';
@@ -610,17 +747,27 @@ function setStatus() {
   const f = $('#fatal'); f.hidden = !fatal; f.textContent = fatal;
   if (role === 'guest') {
     $('#gState').textContent = live.length ? '已连接 ✓' : hostOffline ? '电脑上的页面没打开' : '连接中…';
-    $('#gName').textContent = live.length ? live[0].name : '电脑';
+    $('#gName').textContent = live.length ? live[0].name : (pairing && pairing.name) || '电脑';
     $('#gHelp').hidden = !!live.length;
   }
   $('#mobileHostHint').hidden = !(role === 'host' && IS_MOBILE && !live.length);
 }
+function ago(t) {
+  if (!t) return '离线';
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return '刚刚在线';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前在线';
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前在线';
+  return Math.floor(s / 86400) + ' 天前在线';
+}
 function renderPeers() {
   if (role !== 'host') return;
-  const live = openConns();
-  $('#peers').innerHTML = live.length
-    ? live.map(s => '<li><i></i>' + (isPhoneName(s.name) ? '📱 ' : '💻 ') + esc(s.name) + '</li>').join('')
-    : '<li class="none">还没有设备连接</li>';
+  const ids = Object.keys(devices).sort((a, b) => (devices[b].last || 0) - (devices[a].last || 0));
+  $('#peers').innerHTML = ids.length ? ids.map(did => {
+    const d = devices[did], st = conns.get(did), on = !!(st && st.conn.open);
+    return '<li><i class="' + (on ? 'on' : '') + '"></i><span class="pn">' + (isPhoneName(d.name) ? '📱 ' : '💻 ') + esc(d.name) +
+      '</span><span class="pt">' + (on ? '在线' : ago(d.last)) + '</span><button class="linkbtn" data-rm="' + esc(did) + '" type="button">移除</button></li>';
+  }).join('') : '<li class="none">还没有配对的设备</li>';
 }
 
 // ---------- 事件绑定 ----------
@@ -682,22 +829,43 @@ function bind() {
     if (role === 'guest') { pingAll(); connectHost(); }
   });
   window.addEventListener('pageshow', e => { if (e.persisted && role === 'guest') connectHost(); });
+  // 页面开着时又打开了一个配对链接（只改了 # 后面），重新加载才能按新链接配对
+  window.addEventListener('hashchange', () => {
+    const c = new URLSearchParams(location.hash.slice(1)).get('c');
+    if (c && c !== hostId && c !== myHostId) location.reload();
+  });
 
   // 二维码 / 配对
   if (role === 'host') {
     $('#qr').innerHTML = QR.svg(pairUrl());
     $('#pairLink').textContent = pairUrl();
     $('#btnCopyLink').onclick = () => copyText(pairUrl());
-    $('#btnNewQr').onclick = () => {
-      if (!confirm('换一个新的二维码？之前配对过的手机需要重新扫码。')) return;
-      store.set('ls_hostid', 'ls-' + rid(16)); location.reload();
+    $('#btnNewQr').onclick = async () => {
+      if (!confirm('换一个新的二维码？所有配对过的设备都会解除，需要重新扫码。')) return;
+      for (const st of openConns()) send(st, { t: 'unpaired', reason: 'reset' });
+      await sleep(800);
+      store.set('ls_hostid', 'ls-' + rid(16));
+      devices = {}; saveDevices();
+      reloadWith('已换成新的二维码，之前配对的设备都已解除。');
     };
+    $('#peers').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) removeDevice(b.dataset.rm); });
   } else {
-    $('#btnUnpair').onclick = () => {
-      if (!confirm('解除和这台电脑的配对？')) return;
-      store.del('ls_paired'); location.href = location.pathname + location.search;
-    };
+    $('#btnUnpair').onclick = unpairSelf;
   }
+  // 打开了一个之前解除过配对的链接：问一下要不要重新配对
+  if (repairOffer) {
+    $('#repairCard').hidden = false;
+    $('#btnRepair').onclick = () => {
+      unpairedFrom = unpairedFrom.filter(x => x !== repairOffer); store.set('ls_unpaired', unpairedFrom);
+      notices = notices.filter(n => n.host !== repairOffer); saveNotices();
+      pairing = { host: repairOffer, key: '' }; savePairing();
+      reloadWith('', repairOffer);
+    };
+    $('#btnNoRepair').onclick = () => { $('#repairCard').hidden = true; history.replaceState(null, '', cleanUrl() + (role === 'guest' ? '#c=' + hostId : '')); };
+  }
+  let msg = ''; try { msg = sessionStorage.getItem('ls_flash') || ''; sessionStorage.removeItem('ls_flash'); } catch (e) {}
+  if (msg) { $('#noticeText').textContent = msg; $('#notice').hidden = false; }
+  $('#btnNoticeX').onclick = () => { $('#notice').hidden = true; };
 
   // 电脑端设置
   const bindChk = (sel, key, before) => {
@@ -765,8 +933,11 @@ startPeer();
 setInterval(() => {
   if (document.hidden) return;
   if (role === 'guest') { pingAll(); if (!openConns().length) connectHost(); }
+  deliverNotices();
 }, 5000);
+setInterval(renderPeers, 30000);   // 更新“几分钟前在线”
 
 // 测试用
-window.__ls = { get items() { return items; }, get conns() { return conns; }, blobs, role, pairUrl };
+window.__ls = { get items() { return items; }, get conns() { return conns; }, get devices() { return devices; },
+  get notices() { return notices; }, get pairing() { return pairing; }, blobs, role, pairUrl };
 })();

@@ -13,9 +13,12 @@
 <title>LanShare 互传</title>
 <script>
 (function () { try {
-  var h = new URLSearchParams(location.hash.slice(1)).get('c');
-  var p = JSON.parse(localStorage.getItem('ls_paired') || '""'), me = JSON.parse(localStorage.getItem('ls_hostid') || '""');
-  var t = h || p, u = navigator.userAgent;
+  var get = function (k, d) { var v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); };
+  var h = new URLSearchParams(location.hash.slice(1)).get('c'), me = get('ls_hostid', '');
+  var pr = get('ls_pairing', null), un = get('ls_unpaired', []);
+  var t = (pr && pr.host) || get('ls_paired', '');
+  if (h && h !== me && (!un.indexOf || un.indexOf(h) < 0)) t = h;
+  var u = navigator.userAgent;
   var m = /iPhone|iPad|iPod|Android|Mobile/.test(u) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   document.documentElement.className = 'role-' + (t && t !== me ? 'guest' : 'host') + ' ' + (m ? 'is-mobile' : 'is-desktop');
 } catch (e) {} })();
@@ -91,10 +94,17 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 .qrcard{text-align:center}
 .qr{background:#fff;border-radius:12px;padding:8px;margin:0 auto 10px;width:216px;height:216px}
 .qr svg{display:block;width:200px;height:200px}
-.peers{list-style:none;margin:12px 0 0;padding:12px 0 0;border-top:1px solid var(--line);text-align:left;font-size:14px;display:grid;gap:6px}
+.peershead{margin:12px 0 0;padding-top:12px;border-top:1px solid var(--line);text-align:left;font-size:13px;font-weight:600}
+.peers{list-style:none;margin:6px 0 0;padding:0;text-align:left;font-size:14px;display:grid;gap:6px}
 .peers li{display:flex;align-items:center;gap:8px}
-.peers li i{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.peers li i{flex:none;width:8px;height:8px;border-radius:50%;background:#cbd5e1}
+.peers li i.on{background:var(--ok)}
+.peers .pn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.peers .pt{color:var(--muted);font-size:12px;white-space:nowrap}
 .peers li.none{color:var(--muted);font-size:13px}
+.notice{display:flex;gap:10px;align-items:flex-start;background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a;font-size:14px}
+.notice span{flex:1}
+@media (prefers-color-scheme:dark){.notice{background:#172036;border-color:#1e3a8a;color:#bfdbfe}}
 .guest{display:flex;align-items:center;gap:12px}
 .guest .gi{font-size:26px}
 .guest .gt{flex:1;min-width:0}
@@ -146,6 +156,12 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
   </section>
 
   <aside class="side">
+    <div class="card notice" id="notice" hidden><span id="noticeText"></span><button class="x" id="btnNoticeX" type="button" title="关闭">✕</button></div>
+    <div class="card" id="repairCard" hidden>
+      <b>这个配对链接之前已经解除过配对</b>
+      <p class="hint">要重新和这台电脑配对吗？</p>
+      <div class="row"><button class="btn primary" id="btnRepair" type="button" style="margin-left:0">重新配对</button><button class="btn" id="btnNoRepair" type="button">不用了</button></div>
+    </div>
     <div class="card" id="mobileHostHint" hidden>
       <b>在手机上？</b>
       <p class="hint">先在<b>电脑</b>浏览器里打开这个网址，再用手机相机扫电脑屏幕上的二维码。</p>
@@ -156,7 +172,9 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
       <code id="pairLink" class="desktop-only"></code>
       <div><button class="linkbtn" id="btnCopyLink" type="button">复制配对链接</button> · <button class="linkbtn" id="btnNewQr" type="button">换一个二维码</button></div>
       <p class="hint">扫一次就记住了。在 Safari 里「分享 → 添加到主屏幕」，以后一点就连。手机和电脑不在同一个 Wi-Fi 也能连（会慢一点）。</p>
+      <div class="peershead">已配对的设备</div>
       <ul class="peers" id="peers"></ul>
+      <p class="hint">「移除」后对方会同步解除配对；对方不在线时，等它下次打开网页就会同步。</p>
     </div>
 
     <div class="card guest-only">
@@ -165,7 +183,7 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
         <div class="gt"><b id="gName">电脑</b><span id="gState">连接中…</span></div>
         <button class="linkbtn" id="btnUnpair" type="button">解除配对</button>
       </div>
-      <p class="hint" id="gHelp">如果一直连不上：在电脑上打开这个网站并保持页面开着。</p>
+      <p class="hint" id="gHelp">一直连不上？在电脑上打开这个网站并保持页面开着。如果电脑换过二维码，请点「解除配对」后重新扫码。</p>
     </div>
 
     <div class="card desktop-only">
