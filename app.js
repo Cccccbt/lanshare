@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-const VERSION = '1.0';
+const VERSION = '1.1';
 const $ = s => document.querySelector(s);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MB = 1024 * 1024;
