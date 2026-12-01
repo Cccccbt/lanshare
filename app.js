@@ -1,13 +1,14 @@
 /*
- * LanShare 网页版 —— iPhone ⇄ 电脑 互传
+ * LanShare 网页版 —— 手机（iPhone / Android）⇄ 电脑（Windows / Mac）互传
  * 两台设备都打开这个网站，扫码配对后通过 WebRTC 点对点直连（加密），
  * 文字和文件不经过任何服务器存储。配对（信令）用的是 PeerJS 公共服务器。
  */
 (function () {
 'use strict';
 
-const VERSION = '1.1';
+const VERSION = '1.2';
 const $ = s => document.querySelector(s);
+const T = (k, v) => I18N.t(k, v);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MB = 1024 * 1024;
 const CHUNK = 64 * 1024;
@@ -53,7 +54,7 @@ const EXT_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif:
 const extOf = n => (String(n).split('.').pop() || '').toLowerCase();
 function safeName(n) {
   n = String(n || '').replace(/[\\/]/g, '_').replace(/[\x00-\x1f<>:"|?*]/g, '_').trim().slice(0, 180);
-  return n || '文件_' + stamp();
+  return n || T('fn_file') + '_' + stamp();
 }
 function safeMime(mime, name) {
   // 网页类文件一律按“下载”处理，不让它在本站里运行
@@ -82,14 +83,19 @@ const IS_MOBILE = IS_IOS || /Android|Mobile/.test(UA);
 function deviceName() {
   if (/iPhone/.test(UA)) return 'iPhone';
   if (/iPad/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
-  if (/Android/.test(UA)) return 'Android 手机';
-  if (/Windows/.test(UA)) return 'Windows 电脑';
+  if (/Android/.test(UA)) return 'Android';
+  if (/Windows/.test(UA)) return 'Windows';
   if (/Macintosh/.test(UA)) return 'Mac';
-  if (/Linux|CrOS/.test(UA)) return '电脑';
-  return '设备';
+  if (/Linux|CrOS/.test(UA)) return 'Linux';
+  return 'device';
 }
 const ME = deviceName();
-const isPhoneName = n => /iPhone|iPad|Android|手机/.test(n || '');
+// 两边互传的是不带语言的设备名（Windows / iPhone…），显示时再翻译；也兼容旧版本传来的中文名
+const DEV_KEYS = { Windows: 'dev_windows', 'Windows 电脑': 'dev_windows', Android: 'dev_android', 'Android 手机': 'dev_android',
+  Linux: 'dev_linux', computer: 'dev_computer', '电脑': 'dev_computer', phone: 'dev_phone', '手机': 'dev_phone',
+  device: 'dev_device', '设备': 'dev_device', other: 'dev_other', '对方': 'dev_other' };
+const dn = n => { n = String(n || 'device'); return DEV_KEYS[n] ? T(DEV_KEYS[n]) : n; };
+const isPhoneName = n => /iPhone|iPad|Android|手机|phone/i.test(n || '');
 const DID = store.get('ls_did', '') || (() => { const d = rid(12); store.set('ls_did', d); return d; })();
 
 // ---------- 角色：显示二维码的一方（host，一般是电脑）/ 扫码连接的一方（guest，一般是手机） ----------
@@ -177,7 +183,7 @@ items.forEach(it => {   // 页面刷新后，没发完/没收完的文件就失�
 });
 const blobs = new Map();      // id -> {blob, url}
 const outFiles = new Map();   // id -> File（这次打开页面后发出的文件）
-let unread = 0;
+let unread = 0, noticeKey = '';
 
 function saveItems() {
   store.set('ls_items', items.slice(0, MAX_ITEMS).map(it => { const c = Object.assign({}, it); delete c.progress; return c; }));
@@ -220,58 +226,57 @@ function toast(msg, bad) {
   const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
   clearTimeout(toastT); toastT = setTimeout(() => { t.className = 'toast'; }, 2600);
 }
-const showErr = e => toast((e && e.message) || String(e || '出错了'), true);
-const otherSide = () => role === 'host' ? '手机' : '电脑';
+const showErr = e => toast((e && e.message) || String(e || T('err_generic')), true);
 
 function statusText(it) {
   const pct = it.progress != null ? Math.round(it.progress * 100) + '%' : '';
   if (it.dir === 'in') {
-    if (it.status === 'receiving') return '接收中 ' + pct;
-    if (it.status === 'failed') return '接收中断了，请让对方重新发送';
-    if (it.kind === 'file' && !blobs.has(it.id) && it.status === 'done') return it.stored === false ? '文件只在当时打开的页面里，刷新后已清除' : '';
+    if (it.status === 'receiving') return T('st_receiving', { p: pct });
+    if (it.status === 'failed') return T('st_rx_failed');
+    if (it.kind === 'file' && !blobs.has(it.id) && it.status === 'done') return it.stored === false ? T('st_not_stored') : '';
     return '';
   }
   switch (it.status) {
-    case 'waiting': return '⏳ 等' + otherSide() + '连上后自动发送';
-    case 'sending': return '发送中 ' + pct;
-    case 'sent': return '已发出';
-    case 'delivered': return '✓ 已送达';
-    case 'failed': return '没发出去（页面刷新过），请重新发送';
+    case 'waiting': return T(role === 'host' ? 'st_waiting_host' : 'st_waiting_guest');
+    case 'sending': return T('st_sending', { p: pct });
+    case 'sent': return T('st_sent');
+    case 'delivered': return T('st_delivered');
+    case 'failed': return T('st_failed');
   }
   return '';
 }
 
 function itemHTML(it) {
   const inbound = it.dir === 'in';
-  const who = inbound ? (isPhoneName(it.from) ? '📱 ' : '💻 ') + esc(it.from || '对方') : '↗ 我发出的';
+  const who = inbound ? (isPhoneName(it.from) ? '📱 ' : '💻 ') + esc(dn(it.from || 'other')) : esc(T('who_me'));
   let body = '', acts = '';
   if (it.kind === 'link') {
     const href = /^https?:/i.test(it.text) ? it.text : 'https://' + it.text;
     body = '<a class="lnk" href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(it.text) + '</a>';
-    acts = '<a class="btn" href="' + esc(href) + '" target="_blank" rel="noopener">↗ 打开</a><button class="btn" data-act="copy" type="button">复制</button>';
+    acts = '<a class="btn" href="' + esc(href) + '" target="_blank" rel="noopener">↗ ' + esc(T('act_open')) + '</a><button class="btn" data-act="copy" type="button">' + esc(T('act_copy')) + '</button>';
   } else if (it.kind === 'text') {
     const long = it.text.length > 400 || it.text.split('\n').length > 8;
     body = '<div class="txt' + (long ? ' clamp' : '') + '">' + linkify(it.text) + '</div>';
-    acts = '<button class="btn" data-act="copy" type="button">复制</button>';
-    if (long) acts += '<button class="btn" data-act="more" type="button">展开</button>';
+    acts = '<button class="btn" data-act="copy" type="button">' + esc(T('act_copy')) + '</button>';
+    if (long) acts += '<button class="btn" data-act="more" type="button">' + esc(T('act_more')) + '</button>';
     const m = it.text.match(URL_RE);
-    if (m) acts += '<a class="btn" href="' + esc(m[0]) + '" target="_blank" rel="noopener">↗ 打开链接</a>';
+    if (m) acts += '<a class="btn" href="' + esc(m[0]) + '" target="_blank" rel="noopener">↗ ' + esc(T('act_open_link')) + '</a>';
   } else {
     const b = blobs.get(it.id);
     if (b && isImgName(it.name)) body += '<img class="thumb" src="' + b.url + '" alt="" data-act="open" onerror="this.remove()">';
     body += '<div class="file"><div class="ficon">' + ficon(it.name) + '</div><div class="fmeta"><div class="fname">' + esc(it.name) +
       '</div><div class="fsize">' + fmtSize(it.size) + '</div></div></div>';
     if (b && it.status !== 'receiving') {
-      acts = '<a class="btn" href="' + b.url + '" download="' + esc(it.name) + '">⬇ 下载</a>';
-      if (canOpen(b.blob.type)) acts += '<button class="btn" data-act="open" type="button">打开</button>';
-      if (IS_MOBILE && navigator.canShare) acts += '<button class="btn" data-act="share" type="button">' + (/^(image|video)\//.test(b.blob.type) ? '存到相册 / 分享' : '分享 / 存到文件') + '</button>';
+      acts = '<a class="btn" href="' + b.url + '" download="' + esc(it.name) + '">⬇ ' + esc(T('act_download')) + '</a>';
+      if (canOpen(b.blob.type)) acts += '<button class="btn" data-act="open" type="button">' + esc(T('act_open')) + '</button>';
+      if (IS_MOBILE && navigator.canShare) acts += '<button class="btn" data-act="share" type="button">' + esc(T(/^(image|video)\//.test(b.blob.type) ? 'act_save_photo' : 'act_share_file')) + '</button>';
     }
   }
   const st = statusText(it);
   const busy = it.status === 'sending' || it.status === 'receiving';
   return '<li class="item ' + (inbound ? 'in' : 'out') + '" data-id="' + esc(it.id) + '">' +
     '<div class="meta"><span class="who">' + who + '</span><span>' + fmtTime(it.ts) + '</span>' +
-    '<button class="x" data-act="del" type="button" title="删除这条记录">✕</button></div>' + body +
+    '<button class="x" data-act="del" type="button" title="' + esc(T('act_delete')) + '">✕</button></div>' + body +
     (busy ? '<div class="bar"><i style="width:' + ((it.progress || 0) * 100).toFixed(1) + '%"></i></div>' : '') +
     (st ? '<div class="st' + (it.status === 'failed' ? ' bad' : it.status === 'delivered' ? ' ok' : '') + '">' + esc(st) + '</div>' : '') +
     (acts ? '<div class="acts">' + acts + '</div>' : '') + '</li>';
@@ -300,7 +305,7 @@ function render() {
 // ---------- 复制 / 打开 / 分享 ----------
 function copyText(t) {
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(t).then(() => toast('已复制'), () => legacyCopy(t));
+    navigator.clipboard.writeText(t).then(() => toast(T('copied')), () => legacyCopy(t));
   } else legacyCopy(t);
 }
 function legacyCopy(t) {
@@ -309,7 +314,7 @@ function legacyCopy(t) {
   document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
   ta.remove();
-  toast(ok ? '已复制' : '复制失败，请长按文字手动复制', !ok);
+  toast(T(ok ? 'copied' : 'copy_failed'), !ok);
 }
 function downloadBlob(id, name) {
   const b = blobs.get(id); if (!b) return;
@@ -340,7 +345,7 @@ function peerOptions() {
 }
 
 function startPeer() {
-  if (typeof Peer === 'undefined') { fatal = '连接组件没有加载出来，请检查网络后刷新页面'; setStatus(); return; }
+  if (typeof Peer === 'undefined') { fatal = 'fatal_lib'; setStatus(); return; }
   if (peer && !peer.destroyed) { try { peer.destroy(); } catch (e) {} }
   peer = role === 'host' ? new Peer(myHostId, peerOptions()) : new Peer(peerOptions());
   peer.on('open', () => {
@@ -368,10 +373,10 @@ function onPeerError(err) {
   }
   if (type === 'unavailable-id') {             // 刚刷新，服务器还没释放旧连接；或者另一个标签页也开着
     idTakenTries++;
-    if (idTakenTries > 6) { fatal = '这个网站好像已经在另一个标签页里打开了。请关掉多余的标签页后刷新。'; setStatus(); return; }
+    if (idTakenTries > 6) { fatal = 'fatal_dup_tab'; setStatus(); return; }
     setTimeout(startPeer, 2500); return;
   }
-  if (type === 'browser-incompatible') { fatal = '这个浏览器不支持点对点连接，请换用 Safari / Chrome / Edge'; setStatus(); return; }
+  if (type === 'browser-incompatible') { fatal = 'fatal_browser'; setStatus(); return; }
   if (type === 'invalid-id' && role === 'host') { store.del('ls_hostid'); location.reload(); return; }
   serverOk = false; setStatus();
   setTimeout(() => {
@@ -394,7 +399,7 @@ function connectHost() {
   const to = setTimeout(() => { if (!c.open) { connecting = false; try { c.close(); } catch (e) {} setStatus(); retry(3000); } }, 15000);
   c.on('open', () => {
     clearTimeout(to); connecting = false; hostOffline = false;
-    const st = attach(c, 'host', '电脑');
+    const st = attach(c, 'host', 'computer');
     send(st, { t: 'hello', name: ME });
     flushWaiting(st);
     setStatus();
@@ -409,13 +414,13 @@ function acceptConn(c) {
   const md = c.metadata || {};
   const did = String(md.did || c.peer).slice(0, 40);
   const key = String(md.key || '');
-  const name = String(md.name || '设备').slice(0, 40);
+  const name = String(md.name || 'device').slice(0, 40);
   c.on('open', () => {
     const dev = devices[did];
     if (md.unpair) {                         // 对方之前离线时解除了配对，现在来通知
       if (dev && (!key || dev.key === key)) {
         delete devices[did]; saveDevices(); renderPeers(); setStatus();
-        toast(name + ' 已解除配对');
+        toast(T('toast_unpaired', { name: dn(name) }));
       }
       sendRaw(c, { t: 'unpair-ok' }); closeLater(c, 400);
       return;
@@ -431,7 +436,7 @@ function acceptConn(c) {
     if (old && old.conn !== c) { old.replaced = true; try { old.conn.close(); } catch (e) {} }
     const st = attach(c, did, name);
     send(st, { t: 'hello', name: ME });
-    if (newKey) { send(st, { t: 'paired', key: newKey }); toast(name + ' 已配对'); }
+    if (newKey) { send(st, { t: 'paired', key: newKey }); toast(T('toast_paired', { name: dn(name) })); }
     flushWaiting(st);
     renderPeers(); setStatus();
   });
@@ -441,17 +446,17 @@ function acceptConn(c) {
 // 电脑端：移除一台设备
 function removeDevice(did) {
   const d = devices[did]; if (!d) return;
-  if (!confirm('移除「' + d.name + '」？它需要重新扫码才能再连上。')) return;
+  if (!confirm(T('confirm_remove', { name: dn(d.name) }))) return;
   delete devices[did]; saveDevices();
   const st = conns.get(did);
   if (st && st.conn.open) { send(st, { t: 'unpaired', reason: 'removed' }); closeLater(st.conn, 800); }
   renderPeers(); setStatus();
-  toast('已移除 ' + d.name);
+  toast(T('toast_removed', { name: dn(d.name) }));
 }
 
 // 手机端：自己解除配对。在线就当场告诉电脑；不在线就记下来，等电脑在线时再通知
 async function unpairSelf() {
-  if (!confirm('解除和这台电脑的配对？')) return;
+  if (!confirm(T('confirm_unpair'))) return;
   const live = openConns()[0];
   let acked = false;
   if (live) {
@@ -464,7 +469,7 @@ async function unpairSelf() {
   if (!acked) { notices.push({ host: hostId, did: DID, key: pairing.key || '', t: Date.now() }); saveNotices(); }
   forgetHost(hostId);
   pairing = null; savePairing();
-  reloadWith(acked ? '已解除配对，电脑那边也同步移除了。' : '已解除配对。电脑现在不在线，下次它在线时会自动同步。');
+  reloadWith(acked ? 'flash_unpaired_synced' : 'flash_unpaired_pending');
 }
 
 // 把离线时的“解除配对”补发给对方（任何时候页面开着都会尝试）
@@ -562,7 +567,7 @@ function handleMsg(st, m) {
       break;
     }
     case 'clip-req': answerClipRequest(st); break;
-    case 'notice': toast(String(m.text || ''), !!m.bad); break;
+    case 'notice': toast(m.code && I18N.has('notice_' + m.code) ? T('notice_' + m.code) : String(m.text || ''), !!m.bad); break;
     // ---- 配对同步 ----
     case 'paired':        // 电脑发来这台设备的配对密钥
       if (role === 'guest' && pairing) { pairing.key = String(m.key || ''); pairing.name = st.name; savePairing(); }
@@ -573,7 +578,7 @@ function handleMsg(st, m) {
         delete devices[st.key]; saveDevices();
         send(st, { t: 'unpair-ok' }); closeLater(st.conn, 400);
         renderPeers(); setStatus();
-        toast((d ? d.name : st.name) + ' 已解除配对');
+        toast(T('toast_unpaired', { name: dn(d ? d.name : st.name) }));
       }
       break;
     case 'unpair-ok': if (st.onUnpairOk) st.onUnpairOk(); break;
@@ -581,8 +586,7 @@ function handleMsg(st, m) {
       if (role === 'guest') {
         forgetHost(hostId);
         pairing = null; savePairing();
-        reloadWith(m.reason === 'reset' ? '电脑换了新的二维码，已解除配对。需要重新扫码。'
-          : '电脑已经把这台设备移除了。要重新配对，再扫一次电脑上的二维码。');
+        reloadWith(m.reason === 'reset' ? 'flash_reset' : 'flash_removed');
       }
       break;
   }
@@ -607,10 +611,10 @@ async function finishRx(st, id) {
 function onIncoming(it) {
   if (!it) return;
   const li = document.querySelector('.item[data-id="' + it.id + '"]'); if (li) li.classList.add('flash');
-  if (document.hidden || !document.hasFocus()) { unread++; document.title = '(' + unread + ') LanShare 互传'; }
+  if (document.hidden || !document.hasFocus()) { unread++; document.title = T('title_unread', { n: unread }); }
   if (!IS_MOBILE && settings.notify && 'Notification' in window && Notification.permission === 'granted' && !document.hasFocus()) {
     try {
-      const n = new Notification('来自 ' + (it.from || '手机'), { body: it.kind === 'file' ? '📎 ' + it.name : it.text.slice(0, 140), icon: 'icon-192.png', tag: it.id });
+      const n = new Notification(T('notif_from', { name: dn(it.from || 'phone') }), { body: it.kind === 'file' ? '📎 ' + it.name : it.text.slice(0, 140), icon: 'icon-192.png', tag: it.id });
       n.onclick = () => { window.focus(); n.close(); };
     } catch (e) {}
   }
@@ -621,13 +625,13 @@ let pendingCopy = null;
 function autoCopy(text) {
   if (IS_MOBILE || !settings.autoCopy || !navigator.clipboard) return;
   if (!document.hasFocus()) { pendingCopy = text; return; }
-  navigator.clipboard.writeText(text).then(() => toast('已复制到剪贴板'), () => { pendingCopy = text; });
+  navigator.clipboard.writeText(text).then(() => toast(T('copied_clip')), () => { pendingCopy = text; });
 }
 
 // ---------- 发消息 ----------
 function sendText(text) {
   if (new Blob([text]).size > TEXT_AS_FILE) {
-    sendFiles([new File([text], '文字_' + stamp() + '.txt', { type: 'text/plain' })]);
+    sendFiles([new File([text], T('fn_text') + '_' + stamp() + '.txt', { type: 'text/plain' })]);
     return;
   }
   const it = { id: newId(), kind: isLink(text) ? 'link' : 'text', dir: 'out', ts: Date.now(), text, status: 'waiting' };
@@ -635,7 +639,7 @@ function sendText(text) {
 }
 function sendFiles(list) {
   for (const f of Array.from(list || [])) {
-    const name = safeName(f.name || ('文件_' + stamp()));
+    const name = safeName(f.name || (T('fn_file') + '_' + stamp()));
     const it = { id: newId(), kind: 'file', dir: 'out', ts: Date.now(), name, size: f.size, status: 'waiting' };
     outFiles.set(it.id, f); setBlob(it.id, f);
     addItem(it); deliver(it);
@@ -688,13 +692,13 @@ function flushWaiting(st) {
 
 // ---------- 剪贴板 ----------
 async function readClipboard() {
-  if (!navigator.clipboard) throw new Error('浏览器不支持读取剪贴板');
+  if (!navigator.clipboard) throw new Error(T('clip_unsupported'));
   if (navigator.clipboard.read) {
     try {
       const list = await navigator.clipboard.read();
       for (const ci of list) {
         const img = ci.types.find(t => t.startsWith('image/'));
-        if (img) { const b = await ci.getType(img); return { file: new File([b], '截图_' + stamp() + '.' + (img.split('/')[1] || 'png'), { type: img }) }; }
+        if (img) { const b = await ci.getType(img); return { file: new File([b], T('fn_shot') + '_' + stamp() + '.' + (img.split('/')[1] || 'png'), { type: img }) }; }
       }
       for (const ci of list) {
         if (ci.types.includes('text/plain')) { const t = await (await ci.getType('text/plain')).text(); if (t.trim()) return { text: t }; }
@@ -708,22 +712,22 @@ async function readClipboard() {
 async function sendClipboard() {
   try {
     const r = await readClipboard();
-    if (!r) { toast('剪贴板是空的', true); return false; }
+    if (!r) { toast(T('clip_empty'), true); return false; }
     if (r.text) sendText(r.text.trim()); else sendFiles([r.file]);
     return true;
-  } catch (e) { toast('读取剪贴板失败：请在浏览器提示时选“允许”', true); return false; }
+  } catch (e) { toast(T('clip_read_failed'), true); return false; }
 }
 async function answerClipRequest(st) {
   if (!document.hasFocus()) {
-    send(st, { t: 'notice', bad: true, text: '电脑上的 LanShare 页面不在最前面，读不到剪贴板。请在电脑上点一下这个页面再试，或在电脑上点「发送剪贴板」' });
+    send(st, { t: 'notice', bad: true, code: 'clip_bg', text: T('notice_clip_bg') });
     return;
   }
   try {
     const r = await readClipboard();
-    if (!r) { send(st, { t: 'notice', bad: true, text: '电脑剪贴板是空的' }); return; }
+    if (!r) { send(st, { t: 'notice', bad: true, code: 'clip_empty', text: T('notice_clip_empty') }); return; }
     if (r.text) sendText(r.text.trim()); else sendFiles([r.file]);
   } catch (e) {
-    send(st, { t: 'notice', bad: true, text: '电脑浏览器没有允许读取剪贴板，请在电脑上点「发送剪贴板」并允许' });
+    send(st, { t: 'notice', bad: true, code: 'clip_denied', text: T('notice_clip_denied') });
   }
 }
 
@@ -732,42 +736,42 @@ function setStatus() {
   const s = $('#status'), label = s.querySelector('span');
   const live = openConns();
   let ok = false, text;
-  if (fatal) text = '出错了';
+  if (fatal) text = T('s_error');
   else if (role === 'host') {
-    if (live.length) { ok = true; text = '已连接 ' + live.map(x => x.name).join('、'); }
-    else if (!serverOk) text = '正在连接配对服务器…';
-    else text = Object.keys(devices).length ? '等待手机打开网页' : '等待手机扫码';
+    if (live.length) { ok = true; text = T('s_connected', { names: live.map(x => dn(x.name)).join(T('list_sep')) }); }
+    else if (!serverOk) text = T('s_server');
+    else text = T(Object.keys(devices).length ? 's_wait_open' : 's_wait_scan');
   } else {
-    if (live.length) { ok = true; text = '已连接 ' + live[0].name; }
-    else if (hostOffline) text = '电脑那边没打开';
-    else text = '正在连接电脑…';
+    if (live.length) { ok = true; text = T('s_connected', { names: dn(live[0].name) }); }
+    else if (hostOffline) text = T('s_host_off');
+    else text = T('s_connecting');
   }
   s.classList.toggle('ok', ok); s.classList.toggle('bad', !ok && (!!fatal || hostOffline));
   label.textContent = text;
-  const f = $('#fatal'); f.hidden = !fatal; f.textContent = fatal;
+  const f = $('#fatal'); f.hidden = !fatal; f.textContent = fatal ? T(fatal) : '';
   if (role === 'guest') {
-    $('#gState').textContent = live.length ? '已连接 ✓' : hostOffline ? '电脑上的页面没打开' : '连接中…';
-    $('#gName').textContent = live.length ? live[0].name : (pairing && pairing.name) || '电脑';
+    $('#gState').textContent = T(live.length ? 'g_connected' : hostOffline ? 'g_host_off' : 'g_connecting');
+    $('#gName').textContent = dn(live.length ? live[0].name : (pairing && pairing.name) || 'computer');
     $('#gHelp').hidden = !!live.length;
   }
   $('#mobileHostHint').hidden = !(role === 'host' && IS_MOBILE && !live.length);
 }
 function ago(t) {
-  if (!t) return '离线';
+  if (!t) return T('ago_offline');
   const s = (Date.now() - t) / 1000;
-  if (s < 60) return '刚刚在线';
-  if (s < 3600) return Math.floor(s / 60) + ' 分钟前在线';
-  if (s < 86400) return Math.floor(s / 3600) + ' 小时前在线';
-  return Math.floor(s / 86400) + ' 天前在线';
+  if (s < 60) return T('ago_now');
+  if (s < 3600) return T('ago_min', { n: Math.floor(s / 60) });
+  if (s < 86400) return T('ago_hour', { n: Math.floor(s / 3600) });
+  return T('ago_day', { n: Math.floor(s / 86400) });
 }
 function renderPeers() {
   if (role !== 'host') return;
   const ids = Object.keys(devices).sort((a, b) => (devices[b].last || 0) - (devices[a].last || 0));
   $('#peers').innerHTML = ids.length ? ids.map(did => {
     const d = devices[did], st = conns.get(did), on = !!(st && st.conn.open);
-    return '<li><i class="' + (on ? 'on' : '') + '"></i><span class="pn">' + (isPhoneName(d.name) ? '📱 ' : '💻 ') + esc(d.name) +
-      '</span><span class="pt">' + (on ? '在线' : ago(d.last)) + '</span><button class="linkbtn" data-rm="' + esc(did) + '" type="button">移除</button></li>';
-  }).join('') : '<li class="none">还没有配对的设备</li>';
+    return '<li><i class="' + (on ? 'on' : '') + '"></i><span class="pn">' + (isPhoneName(d.name) ? '📱 ' : '💻 ') + esc(dn(d.name)) +
+      '</span><span class="pt">' + esc(on ? T('online') : ago(d.last)) + '</span><button class="linkbtn" data-rm="' + esc(did) + '" type="button">' + esc(T('remove')) + '</button></li>';
+  }).join('') : '<li class="none">' + esc(T('no_devices')) + '</li>';
 }
 
 // ---------- 事件绑定 ----------
@@ -777,7 +781,7 @@ function bind() {
     const t = ta.value;
     if (!t.trim()) { ta.focus(); return; }
     sendText(t.trim()); ta.value = '';
-    if (!openConns().length) toast(otherSide() + '还没连上，连上后会自动发送');
+    if (!openConns().length) toast(T(role === 'host' ? 'toast_not_connected_host' : 'toast_not_connected_guest'));
   };
   $('#btnSend').onclick = doSend;
   ta.addEventListener('keydown', e => {
@@ -788,13 +792,13 @@ function bind() {
   $('#btnPull').onclick = () => {
     if (role === 'host') { sendClipboard(); return; }
     const live = openConns();
-    if (!live.length) { toast('还没连上电脑', true); return; }
+    if (!live.length) { toast(T('toast_no_pc'), true); return; }
     send(live[0], { t: 'clip-req' });
-    toast('正在向电脑要剪贴板…');
+    toast(T('toast_asking_clip'));
   };
   $('#btnClear').onclick = () => {
     if (!items.length) return;
-    if (!confirm('清空这台设备上的所有记录？')) return;
+    if (!confirm(T('confirm_clear'))) return;
     items.forEach(it => dropBlob(it.id)); items = []; idb.clear(); saveItems(); render();
   };
   $('#feed').addEventListener('click', e => {
@@ -802,18 +806,18 @@ function bind() {
     const li = b.closest('.item'), id = li && li.dataset.id, it = findItem(id); if (!it) return;
     const act = b.dataset.act;
     if (act === 'copy') copyText(it.text);
-    else if (act === 'more') { const c = li.querySelector('.txt').classList.toggle('clamp'); b.textContent = c ? '展开' : '收起'; }
+    else if (act === 'more') { const c = li.querySelector('.txt').classList.toggle('clamp'); b.textContent = T(c ? 'act_more' : 'act_less'); }
     else if (act === 'open') { const bl = blobs.get(id); if (bl) { if (canOpen(bl.blob.type)) window.open(bl.url, '_blank'); else downloadBlob(id, it.name); } }
     else if (act === 'share') shareItem(it);
     else if (act === 'del') { items = items.filter(x => x.id !== id); dropBlob(id); saveItems(); render(); }
   });
 
-  const resetTitle = () => { unread = 0; document.title = 'LanShare 互传'; };
+  const resetTitle = () => { unread = 0; document.title = T('title'); };
   window.addEventListener('focus', () => {
     resetTitle();
     if (pendingCopy && navigator.clipboard) {
       const t = pendingCopy; pendingCopy = null;
-      navigator.clipboard.writeText(t).then(() => toast('已把收到的文字复制到剪贴板'), () => {});
+      navigator.clipboard.writeText(t).then(() => toast(T('copied_received')), () => {});
     }
   });
   document.addEventListener('visibilitychange', () => {
@@ -841,12 +845,12 @@ function bind() {
     $('#pairLink').textContent = pairUrl();
     $('#btnCopyLink').onclick = () => copyText(pairUrl());
     $('#btnNewQr').onclick = async () => {
-      if (!confirm('换一个新的二维码？所有配对过的设备都会解除，需要重新扫码。')) return;
+      if (!confirm(T('confirm_new_qr'))) return;
       for (const st of openConns()) send(st, { t: 'unpaired', reason: 'reset' });
       await sleep(800);
       store.set('ls_hostid', 'ls-' + rid(16));
       devices = {}; saveDevices();
-      reloadWith('已换成新的二维码，之前配对的设备都已解除。');
+      reloadWith('flash_new_qr');
     };
     $('#peers').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) removeDevice(b.dataset.rm); });
   } else {
@@ -864,7 +868,7 @@ function bind() {
     $('#btnNoRepair').onclick = () => { $('#repairCard').hidden = true; history.replaceState(null, '', cleanUrl() + (role === 'guest' ? '#c=' + hostId : '')); };
   }
   let msg = ''; try { msg = sessionStorage.getItem('ls_flash') || ''; sessionStorage.removeItem('ls_flash'); } catch (e) {}
-  if (msg) { $('#noticeText').textContent = msg; $('#notice').hidden = false; }
+  if (msg) { noticeKey = msg; $('#noticeText').textContent = T(msg); $('#notice').hidden = false; }
   $('#btnNoticeX').onclick = () => { $('#notice').hidden = true; };
 
   // 电脑端设置
@@ -878,9 +882,9 @@ function bind() {
   bindChk('#optCopy', 'autoCopy');
   bindChk('#optDownload', 'autoDownload');
   bindChk('#optNotify', 'notify', async () => {
-    if (!('Notification' in window)) { toast('这个浏览器不支持通知', true); return false; }
+    if (!('Notification' in window)) { toast(T('notif_unsupported'), true); return false; }
     const p = await Notification.requestPermission();
-    if (p !== 'granted') { toast('浏览器没有允许通知', true); return false; }
+    if (p !== 'granted') { toast(T('notif_denied'), true); return false; }
     return true;
   });
   if (settings.notify && (!('Notification' in window) || Notification.permission !== 'granted')) $('#optNotify').checked = false;
@@ -902,6 +906,15 @@ function bind() {
   });
 
   $('#ver').textContent = 'v' + VERSION;
+
+  // 中文 / English 切换：不刷新页面，连接不会断
+  $('#btnLang').onclick = () => {
+    I18N.set(I18N.lang === 'zh' ? 'en' : 'zh');
+    document.title = T('title');
+    if (noticeKey) $('#noticeText').textContent = T(noticeKey);
+    $('#feed').innerHTML = '';
+    render(); renderPeers(); setStatus();
+  };
 }
 
 function pingAll() {
@@ -924,6 +937,7 @@ async function loadStoredBlobs() {
 }
 
 // ---------- 启动 ----------
+document.title = T('title');
 bind();
 render();
 renderPeers();

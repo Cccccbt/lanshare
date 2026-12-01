@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="format-detection" content="telephone=no">
-<meta name="description" content="iPhone 和电脑互传链接、文字、照片、文件。打开网页扫码就能用，点对点加密直连。">
+<meta name="description" content="iPhone 和电脑互传链接、文字、照片、文件 · Send links, text, photos and files between your iPhone and computer. Scan a QR code, no install, peer-to-peer encrypted.">
 <meta name="apple-mobile-web-app-title" content="互传">
 <meta name="theme-color" content="#2563eb">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="manifest" href="manifest.webmanifest">
-<title>LanShare 互传</title>
+<title>LanShare</title>
 <script>
 (function () { try {
   var get = function (k, d) { var v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); };
@@ -20,7 +20,14 @@
   if (h && h !== me && (!un.indexOf || un.indexOf(h) < 0)) t = h;
   var u = navigator.userAgent;
   var m = /iPhone|iPad|iPod|Android|Mobile/.test(u) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  document.documentElement.className = 'role-' + (t && t !== me ? 'guest' : 'host') + ' ' + (m ? 'is-mobile' : 'is-desktop');
+  var lg = new URLSearchParams(location.search).get('lang') || get('ls_lang', '');
+  if (lg !== 'zh' && lg !== 'en') {
+    lg = 'en';
+    var ls = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
+    for (var i = 0; i < ls.length; i++) { if (/^zh/i.test(ls[i])) { lg = 'zh'; break; } if (/^en/i.test(ls[i])) break; }
+  }
+  document.documentElement.className = 'role-' + (t && t !== me ? 'guest' : 'host') + ' ' + (m ? 'is-mobile' : 'is-desktop') + (lg === 'zh' ? '' : ' lang-pending');
+  if (lg !== 'zh') { document.documentElement.lang = 'en'; setTimeout(function () { document.documentElement.classList.remove('lang-pending'); }, 2500); }
 } catch (e) {} })();
 </script>
 <style>
@@ -37,6 +44,7 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 .brand img{width:26px;height:26px;border-radius:7px}
 .sub{color:var(--muted);font-size:13px}
 @media (max-width:400px){.sub{display:none}}
+.is-mobile .sub{display:none}
 .status{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);min-width:0}
 .status span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .status i{flex:none;width:8px;height:8px;border-radius:50%;background:#cbd5e1}
@@ -118,14 +126,21 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,20px);opacity:0;pointer-events:none;z-index:60;background:#0f172a;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;transition:.2s;max-width:90vw;text-align:center}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast.bad{background:var(--bad)}
+.topr{display:flex;align-items:center;gap:10px;min-width:0}
+.langbtn{flex:none;border:1px solid var(--line);background:var(--chip);color:var(--text);border-radius:8px;padding:3px 8px;font:inherit;font-size:12px;cursor:pointer}
+.langbtn:hover{filter:brightness(.97)}
+.lang-pending body{visibility:hidden}
 .foot{color:var(--muted);font-size:12px;text-align:center;margin:8px 0 0;line-height:1.7}
 .role-host .guest-only,.role-guest .host-only,.is-mobile .desktop-only,.is-desktop .mobile-label{display:none!important}
 </style>
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="icon-180.png" alt=""><b>LanShare</b><span class="sub">iPhone ⇄ 电脑</span></div>
-  <div class="status" id="status"><i></i><span>启动中…</span></div>
+  <div class="brand"><img src="icon-180.png" alt=""><b>LanShare</b><span class="sub" data-i18n="sub">手机 ⇄ 电脑</span></div>
+  <div class="topr">
+    <div class="status" id="status"><i></i><span data-i18n="status_starting">启动中…</span></div>
+    <button class="langbtn" id="btnLang" type="button" data-i18n="lang_btn" data-i18n-title="lang_btn_title">EN</button>
+  </div>
 </header>
 
 <main class="wrap">
@@ -133,73 +148,79 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
     <div class="card fatal" id="fatal" hidden></div>
 
     <div class="card composer">
-      <textarea id="txt" rows="3" placeholder="粘贴链接或输入文字…" enterkeyhint="send"></textarea>
+      <textarea id="txt" rows="3" data-i18n-ph="ph_text" placeholder="粘贴链接或输入文字…" enterkeyhint="send"></textarea>
       <div class="row">
-        <button class="btn" id="btnFile" type="button">📎 <span class="desktop-only">选文件</span><span class="mobile-label">照片/文件</span></button>
-        <button class="btn" id="btnPull" type="button">📋 <span class="host-only">发送剪贴板</span><span class="guest-only">取电脑剪贴板</span></button>
-        <button class="btn primary" id="btnSend" type="button">发送</button>
+        <button class="btn" id="btnFile" type="button">📎 <span class="desktop-only" data-i18n="btn_file_desktop">选文件</span><span class="mobile-label" data-i18n="btn_file_mobile">照片/文件</span></button>
+        <button class="btn" id="btnPull" type="button">📋 <span class="host-only" data-i18n="btn_send_clip">发送剪贴板</span><span class="guest-only" data-i18n="btn_pull_clip">取电脑剪贴板</span></button>
+        <button class="btn primary" id="btnSend" type="button" data-i18n="btn_send">发送</button>
       </div>
-      <p class="hint desktop-only">回车发送，Shift+回车换行 · 文件可以直接拖进窗口 · Ctrl+V 可以粘贴截图或文件</p>
+      <p class="hint desktop-only" data-i18n="hint_composer">回车发送，Shift+回车换行 · 文件可以直接拖进窗口 · Ctrl+V 可以粘贴截图或文件</p>
       <input id="file" type="file" multiple hidden>
     </div>
 
-    <div class="feedhead"><b>记录</b><span class="hint guest-only">图片可以长按存到相册</span><button class="linkbtn" id="btnClear" type="button">清空</button></div>
+    <div class="feedhead"><b data-i18n="feed_title">记录</b><span class="hint guest-only" data-i18n="feed_hint_guest">图片可以长按存到相册</span><button class="linkbtn" id="btnClear" type="button" data-i18n="btn_clear">清空</button></div>
     <ul class="feed" id="feed"></ul>
-    <div class="empty" id="empty"><span class="host-only">还没有记录。用手机扫码配对后就能互传了。</span><span class="guest-only">还没有记录，发一条试试 👆</span></div>
+    <div class="empty" id="empty"><span class="host-only" data-i18n="empty_host">还没有记录。用手机扫码配对后就能互传了。</span><span class="guest-only" data-i18n="empty_guest">还没有记录，发一条试试 👆</span></div>
 
     <p class="foot">
-      内容通过 WebRTC 在两台设备之间<b>点对点加密直传</b>，不会存到任何服务器。<br>
-      <span class="guest-only">离开 Safari 后连接会断开，回来会自动重连；断开期间发的内容会在连上后自动补发。<br></span>
-      <span class="host-only">这个页面要一直开着（可以放在后台），手机才能连上。<br></span>
+      <span data-i18n-html="foot_p2p">内容通过 WebRTC 在两台设备之间<b>点对点加密直传</b>，不会存到任何服务器。</span><br>
+      <span class="guest-only"><span data-i18n="foot_guest">离开 Safari 后连接会断开，回来会自动重连；断开期间发的内容会在连上后自动补发。</span><br></span>
+      <span class="host-only"><span data-i18n="foot_host">这个页面要一直开着（可以放在后台），手机才能连上。</span><br></span>
       <a href="https://github.com/Cccccbt/lanshare" target="_blank" rel="noopener">GitHub</a> · <span id="ver"></span>
     </p>
   </section>
 
   <aside class="side">
-    <div class="card notice" id="notice" hidden><span id="noticeText"></span><button class="x" id="btnNoticeX" type="button" title="关闭">✕</button></div>
+    <div class="card notice" id="notice" hidden><span id="noticeText"></span><button class="x" id="btnNoticeX" type="button" data-i18n-title="close" title="关闭">✕</button></div>
     <div class="card" id="repairCard" hidden>
-      <b>这个配对链接之前已经解除过配对</b>
-      <p class="hint">要重新和这台电脑配对吗？</p>
-      <div class="row"><button class="btn primary" id="btnRepair" type="button" style="margin-left:0">重新配对</button><button class="btn" id="btnNoRepair" type="button">不用了</button></div>
+      <b data-i18n="repair_title">这个配对链接之前已经解除过配对</b>
+      <p class="hint" data-i18n="repair_q">要重新和这台电脑配对吗？</p>
+      <div class="row"><button class="btn primary" id="btnRepair" type="button" style="margin-left:0" data-i18n="repair_yes">重新配对</button><button class="btn" id="btnNoRepair" type="button" data-i18n="repair_no">不用了</button></div>
     </div>
     <div class="card" id="mobileHostHint" hidden>
-      <b>在手机上？</b>
-      <p class="hint">先在<b>电脑</b>浏览器里打开这个网址，再用手机相机扫电脑屏幕上的二维码。</p>
+      <b data-i18n="mobhost_title">在手机上？</b>
+      <p class="hint" data-i18n-html="mobhost_text">先在<b>电脑</b>浏览器里打开这个网址，再用手机相机扫电脑屏幕上的二维码。</p>
     </div>
     <div class="card qrcard host-only">
-      <h3>用 iPhone 相机扫码配对</h3>
+      <h3 data-i18n="qr_title">用 iPhone 相机扫码配对</h3>
       <div class="qr" id="qr"></div>
       <code id="pairLink" class="desktop-only"></code>
-      <div><button class="linkbtn" id="btnCopyLink" type="button">复制配对链接</button> · <button class="linkbtn" id="btnNewQr" type="button">换一个二维码</button></div>
-      <p class="hint">扫一次就记住了。在 Safari 里「分享 → 添加到主屏幕」，以后一点就连。手机和电脑不在同一个 Wi-Fi 也能连（会慢一点）。</p>
-      <div class="peershead">已配对的设备</div>
+      <div><button class="linkbtn" id="btnCopyLink" type="button" data-i18n="copy_link">复制配对链接</button> · <button class="linkbtn" id="btnNewQr" type="button" data-i18n="new_qr">换一个二维码</button></div>
+      <p class="hint" data-i18n="qr_hint">扫一次就记住了。在 Safari 里「分享 → 添加到主屏幕」，以后一点就连。手机和电脑不在同一个 Wi-Fi 也能连（会慢一点）。</p>
+      <div class="peershead" data-i18n="paired_devices">已配对的设备</div>
       <ul class="peers" id="peers"></ul>
-      <p class="hint">「移除」后对方会同步解除配对；对方不在线时，等它下次打开网页就会同步。</p>
+      <p class="hint" data-i18n="remove_hint">「移除」后对方会同步解除配对；对方不在线时，等它下次打开网页就会同步。</p>
     </div>
 
     <div class="card guest-only">
       <div class="guest">
         <div class="gi">💻</div>
         <div class="gt"><b id="gName">电脑</b><span id="gState">连接中…</span></div>
-        <button class="linkbtn" id="btnUnpair" type="button">解除配对</button>
+        <button class="linkbtn" id="btnUnpair" type="button" data-i18n="unpair">解除配对</button>
       </div>
-      <p class="hint" id="gHelp">一直连不上？在电脑上打开这个网站并保持页面开着。如果电脑换过二维码，请点「解除配对」后重新扫码。</p>
+      <p class="hint" id="gHelp" data-i18n="guest_help">一直连不上？在电脑上打开这个网站并保持页面开着。如果电脑换过二维码，请点「解除配对」后重新扫码。</p>
     </div>
 
     <div class="card desktop-only">
-      <h3>收到内容时</h3>
-      <label class="chk"><input type="checkbox" id="optCopy"> 文字/链接自动复制到剪贴板</label>
-      <label class="chk"><input type="checkbox" id="optDownload"> 文件自动下载到「下载」文件夹</label>
-      <label class="chk"><input type="checkbox" id="optNotify"> 弹出桌面通知</label>
+      <h3 data-i18n="settings_title">收到内容时</h3>
+      <label class="chk"><input type="checkbox" id="optCopy"> <span data-i18n="opt_copy">文字/链接自动复制到剪贴板</span></label>
+      <label class="chk"><input type="checkbox" id="optDownload"> <span data-i18n="opt_download">文件自动下载到「下载」文件夹</span></label>
+      <label class="chk"><input type="checkbox" id="optNotify"> <span data-i18n="opt_notify">弹出桌面通知</span></label>
     </div>
   </aside>
 </main>
 
-<div class="drop" id="drop"><div>松开鼠标即可发送</div></div>
+<div class="drop" id="drop"><div data-i18n="drop">松开鼠标即可发送</div></div>
 <div class="toast" id="toast"></div>
 
 <script src="vendor/peerjs.min.js"></script>
-<script src="qr.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="i18n.js?v=3"></script>
+<script>
+// Mac 上快捷键是 ⌘
+if (/Mac/.test(navigator.platform) && !(navigator.maxTouchPoints > 1)) { var hc = document.querySelector('[data-i18n="hint_composer"]'); if (hc) hc.dataset.i18n = 'hint_composer_mac'; }
+I18N.apply();
+</script>
+<script src="qr.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
