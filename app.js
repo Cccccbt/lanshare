@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-const VERSION = '1.4';
+const VERSION = '1.6';
 const $ = s => document.querySelector(s);
 const T = (k, v) => I18N.t(k, v);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -89,7 +89,10 @@ function deviceName() {
   if (/Linux|CrOS/.test(UA)) return 'Linux';
   return 'device';
 }
-const ME = deviceName();
+const KIND = IS_MOBILE ? 'phone' : 'computer';
+// 自己起的设备名（存在本机），没起过就用设备类型
+const myName = () => String(store.get('ls_name', '') || '').trim().slice(0, 30) || deviceName();
+let ME = myName();
 // 两边互传的是不带语言的设备名（Windows / iPhone…），显示时再翻译；也兼容旧版本传来的中文名
 const DEV_KEYS = { Windows: 'dev_windows', 'Windows 电脑': 'dev_windows', Android: 'dev_android', 'Android 手机': 'dev_android',
   Linux: 'dev_linux', computer: 'dev_computer', '电脑': 'dev_computer', phone: 'dev_phone', '手机': 'dev_phone',
@@ -98,6 +101,8 @@ const dn = n => { n = String(n || 'device'); return DEV_KEYS[n] ? T(DEV_KEYS[n])
 // 放在句子里的设备名（英文里是 “the computer” 这种小写形式）
 const dnS = n => { n = String(n || 'device'); return DEV_KEYS[n] ? T(DEV_KEYS[n] + '_s') : n; };
 const isPhoneName = n => /iPhone|iPad|Android|手机|phone/i.test(n || '');
+// 图标按对方告诉我们的设备类型来；旧版本没发类型，就按名字猜
+const devIcon = (name, kind) => ((kind ? kind === 'phone' : isPhoneName(name)) ? '📱 ' : '💻 ');
 const DID = store.get('ls_did', '') || (() => { const d = rid(12); store.set('ls_did', d); return d; })();
 
 // ---------- 角色：显示二维码的一方（host，一般是电脑）/ 扫码连接的一方（guest，一般是手机） ----------
@@ -251,7 +256,7 @@ function statusText(it) {
 
 function itemHTML(it) {
   const inbound = it.dir === 'in';
-  const who = inbound ? (isPhoneName(it.from) ? '📱 ' : '💻 ') + esc(dn(it.from || 'other')) : esc(T('who_me'));
+  const who = inbound ? devIcon(it.from, it.fromKind) + esc(dn(it.from || 'other')) : esc(T('who_me'));
   let body = '', acts = '';
   if (it.kind === 'link') {
     const href = /^https?:/i.test(it.text) ? it.text : 'https://' + it.text;
@@ -333,12 +338,14 @@ function shareItem(it) {
 }
 
 // ---------- 连接 ----------
+let directFails = 0, attemptUnavailable = false, hostWarn = null;   // hostWarn: 扫了码却连不通的那台设备 {did, name}
 let peer = null, serverOk = false, idTakenTries = 0, connecting = false, retryT = null, hostOffline = false, fatal = '';
 const conns = new Map();   // key -> {conn, key, name, rx, q, waitPong}
 const openConns = () => Array.from(conns.values()).filter(s => s.conn.open);
 
 function peerOptions() {
-  const o = { debug: 1 };
+  // PeerJS 自带的公共 TURN 中转服务器已经停用（域名都解析不到了），只留 STUN
+  const o = { debug: 1, config: { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] } };
   const s = new URLSearchParams(location.search).get('server');   // 自建信令服务器：?server=主机:端口
   if (s) {
     const [h, p] = s.split(':');
@@ -370,7 +377,7 @@ function onPeerError(err) {
   console.warn('[peer]', type, err);
   if (type === 'peer-unavailable') {           // 电脑那边没打开网站
     if (role === 'guest' && String(err.message || '').includes(hostId)) {
-      connecting = false; hostOffline = true; setStatus(); retry(5000);
+      connecting = false; hostOffline = true; attemptUnavailable = true; setStatus(); retry(5000);
     }
     return;
   }
@@ -397,13 +404,20 @@ function connectHost() {
   if (!peer || peer.destroyed) { startPeer(); return; }
   if (peer.disconnected) { try { peer.reconnect(); } catch (e) { startPeer(); } return; }
   if (openConns().length || connecting) return;
-  connecting = true; setStatus();
-  const c = peer.connect(hostId, { reliable: true, serialization: 'raw', metadata: { did: DID, name: ME, key: pairing.key || '' } });
-  const to = setTimeout(() => { if (!c.open) { connecting = false; try { c.close(); } catch (e) {} setStatus(); retry(3000); } }, 15000);
+  connecting = true; attemptUnavailable = false; setStatus();
+  const c = peer.connect(hostId, { reliable: true, serialization: 'raw', metadata: { did: DID, name: ME, kind: KIND, key: pairing.key || '' } });
+  // 15 秒还没连上：对方在线（服务器没说找不到）却连不通，多半是网络不让两台设备直连
+  const to = setTimeout(() => {
+    if (c.open) return;
+    connecting = false;
+    if (!attemptUnavailable) { directFails++; hostOffline = false; }
+    try { c.close(); } catch (e) {}
+    setStatus(); retry(3000);
+  }, 15000);
   c.on('open', () => {
-    clearTimeout(to); connecting = false; hostOffline = false;
+    clearTimeout(to); connecting = false; hostOffline = false; directFails = 0;
     const st = attach(c, 'host', 'computer');
-    send(st, { t: 'hello', name: ME });
+    send(st, { t: 'hello', name: ME, v: VERSION, kind: KIND });
     flushWaiting(st);
     setStatus();
   });
@@ -418,7 +432,10 @@ function acceptConn(c) {
   const did = String(md.did || c.peer).slice(0, 40);
   const key = String(md.key || '');
   const name = String(md.name || 'device').slice(0, 40);
+  // 20 秒还没连上：有设备扫了码，但网络不让直连，在页面上提示一下
+  const wd = md.unpair ? 0 : setTimeout(() => { if (!c.open) { hostWarn = { did, name }; renderHostWarn(); } }, 20000);
   c.on('open', () => {
+    clearTimeout(wd); if (hostWarn && hostWarn.did === did) { hostWarn = null; renderHostWarn(); }
     const dev = devices[did];
     if (md.unpair) {                         // 对方之前离线时解除了配对，现在来通知
       if (dev && (!key || dev.key === key)) {
@@ -434,11 +451,14 @@ function acceptConn(c) {
     }
     let newKey = '';
     if (!dev || !key) { newKey = rid(16); devices[did] = { name, key: newKey, since: Date.now() }; }
-    devices[did].name = name; devices[did].last = Date.now(); saveDevices();
+    devices[did].name = name; devices[did].last = Date.now();
+    if (md.kind) devices[did].kind = String(md.kind).slice(0, 10);
+    saveDevices();
     const old = conns.get(did);
     if (old && old.conn !== c) { old.replaced = true; try { old.conn.close(); } catch (e) {} }
     const st = attach(c, did, name);
-    send(st, { t: 'hello', name: ME });
+    st.kind = devices[did].kind || '';
+    send(st, { t: 'hello', name: ME, v: VERSION, kind: KIND });
     if (newKey) { send(st, { t: 'paired', key: newKey }); toast(T('toast_paired', { name: dn(name) })); }
     flushWaiting(st);
     renderPeers(); setStatus();
@@ -541,14 +561,20 @@ function handleMsg(st, m) {
   switch (m.t) {
     case 'hello':
       st.name = String(m.name || st.name).slice(0, 40);
+      st.ver = String(m.v || '').slice(0, 12);
+      if (m.kind) st.kind = String(m.kind).slice(0, 10);
+      if (role === 'guest' && pairing && m.kind && pairing.kind !== st.kind) { pairing.kind = st.kind; savePairing(); }
+      if (role === 'host' && devices[st.key]) { devices[st.key].name = st.name; if (st.kind) devices[st.key].kind = st.kind; saveDevices(); }
       if (role === 'guest' && pairing && pairing.name !== st.name) { pairing.name = st.name; savePairing(); }
+      if (role === 'host' && devices[st.key]) { devices[st.key].ver = st.ver; saveDevices(); }
+      checkVersion(st);
       renderPeers(); setStatus(); break;
     case 'ping': send(st, { t: 'pong' }); break;
     case 'pong': break;
     case 'text': {
       if (!findItem(m.id)) {
         const text = String(m.text || '');
-        addItem({ id: String(m.id), kind: isLink(text) ? 'link' : 'text', dir: 'in', from: st.name, ts: Date.now(), text });
+        addItem({ id: String(m.id), kind: isLink(text) ? 'link' : 'text', dir: 'in', from: st.name, fromKind: st.kind || '', ts: Date.now(), text });
         onIncoming(findItem(String(m.id)));
         autoCopy(text);
       }
@@ -561,7 +587,7 @@ function handleMsg(st, m) {
       st.rx = { id, name, size: +m.size || 0, mime: safeMime(m.mime, name), parts: [], got: 0, skip: !!(exists && exists.status === 'done') };
       if (!st.rx.skip) {
         if (exists) update(id, { status: 'receiving', progress: 0 });
-        else addItem({ id, kind: 'file', dir: 'in', from: st.name, ts: Date.now(), name, size: st.rx.size, status: 'receiving', progress: 0 });
+        else addItem({ id, kind: 'file', dir: 'in', from: st.name, fromKind: st.kind || '', ts: Date.now(), name, size: st.rx.size, status: 'receiving', progress: 0 });
       }
       break;
     }
@@ -736,6 +762,38 @@ async function answerClipRequest(st) {
   }
 }
 
+// ---------- 设备名 ----------
+function renderMe() { document.querySelectorAll('.meName').forEach(el => { el.textContent = dn(ME); }); }
+function rename() {
+  const cur = String(store.get('ls_name', '') || '');
+  const v = prompt(T('rename_prompt'), cur || dn(deviceName()));
+  if (v === null) return;
+  const name = v.trim().slice(0, 30);
+  if (!name || name === dn(deviceName()) || name === deviceName()) store.del('ls_name'); else store.set('ls_name', name);
+  ME = myName();
+  for (const st of openConns()) send(st, { t: 'hello', name: ME, v: VERSION, kind: KIND });   // 对方马上看到新名字
+  renderMe(); toast(T('renamed', { name: dn(ME) }));
+}
+
+// ---------- 版本 ----------
+function cmpVer(a, b) {
+  const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
+  return 0;
+}
+const verLabel = v => v ? 'v' + v : T('ver_old');
+function checkVersion(st) {
+  if (st.verChecked) return; st.verChecked = true;
+  const d = cmpVer(st.ver, VERSION);
+  const vv = !st.ver ? '' : I18N.lang === 'zh' ? '（v' + st.ver + '）' : ' (v' + st.ver + ')';
+  if (d < 0) toast(T('ver_other_old', { name: dnS(st.name), v: vv, me: 'v' + VERSION }));
+  else if (d > 0) toast(T('ver_self_old', { name: dnS(st.name), v: verLabel(st.ver), me: 'v' + VERSION }), true);
+}
+function renderHostWarn() {
+  if (role !== 'host') return;
+  const w = $('#hostWarn'); w.hidden = !hostWarn; if (hostWarn) w.textContent = T('host_no_direct', { name: dnS(hostWarn.name) });
+}
+
 // ---------- 状态显示 ----------
 // 扫码连上的那台设备（可能是电脑，也可能是另一台手机）
 function hostRaw() { const live = openConns(); return (live.length && live[0].name) || (pairing && pairing.name) || 'computer'; }
@@ -756,19 +814,26 @@ function setStatus() {
     else text = T(Object.keys(devices).length ? 's_wait_open' : 's_wait_scan');
   } else {
     if (live.length) { ok = true; text = T('s_connected', { names: dn(live[0].name) }); }
+    else if (!serverOk) text = T('s_server');
     else if (hostOffline) text = T('s_host_off', { name: hostName() });
+    else if (directFails) text = T('s_no_direct', { name: hostName() });
     else text = T('s_connecting', { name: hostName() });
   }
   s.classList.toggle('ok', ok); s.classList.toggle('bad', !ok && (!!fatal || hostOffline));
   label.textContent = text;
   const f = $('#fatal'); f.hidden = !fatal; f.textContent = fatal ? T(fatal) : '';
   if (role === 'guest') {
-    $('#gState').textContent = T(live.length ? 'g_connected' : hostOffline ? 'g_host_off' : 'g_connecting', { name: hostName() });
+    $('#gState').textContent = live.length ? T('g_connected') : !serverOk ? T('s_server') : hostOffline ? T('g_host_off', { name: hostName() })
+      : directFails ? T('s_no_direct', { name: hostName() }) : T('g_connecting');
+    $('#gVer').textContent = live.length ? verLabel(live[0].ver) : '';
+    $('#gVer').classList.toggle('old', !!live.length && cmpVer(live[0].ver, VERSION) !== 0);
     $('#gName').textContent = dn(hostRaw());
-    const phoneHost = isPhoneName(hostRaw());
+    const hk = (live.length && live[0].kind) || (pairing && pairing.kind) || '';
+    const phoneHost = hk ? hk === 'phone' : isPhoneName(hostRaw());
     $('#gIcon').textContent = phoneHost ? '📱' : '💻';
     const pl = $('#pullLabel'); pl.dataset.i18n = phoneHost ? 'btn_pull_clip_phone' : 'btn_pull_clip'; pl.textContent = T(pl.dataset.i18n);
     $('#gHelp').hidden = !!live.length;
+    $('#gHelp').textContent = directFails && !hostOffline ? T('help_no_direct', { name: hostName() }) : T('guest_help');
   }
   $('#mobileHostHint').hidden = !(role === 'host' && IS_MOBILE && !live.length);
 }
@@ -785,7 +850,8 @@ function renderPeers() {
   const ids = Object.keys(devices).sort((a, b) => (devices[b].last || 0) - (devices[a].last || 0));
   $('#peers').innerHTML = ids.length ? ids.map(did => {
     const d = devices[did], st = conns.get(did), on = !!(st && st.conn.open);
-    return '<li><i class="' + (on ? 'on' : '') + '"></i><span class="pn">' + (isPhoneName(d.name) ? '📱 ' : '💻 ') + esc(dn(d.name)) +
+    return '<li><i class="' + (on ? 'on' : '') + '"></i><span class="pn">' + devIcon(d.name, d.kind) + esc(dn(d.name)) +
+      ' <small class="pv' + (cmpVer(d.ver, VERSION) !== 0 ? ' old' : '') + '">' + esc(verLabel(d.ver)) + '</small>' +
       '</span><span class="pt">' + esc(on ? T('online') : ago(d.last)) + '</span><button class="linkbtn" data-rm="' + esc(did) + '" type="button">' + esc(T('remove')) + '</button></li>';
   }).join('') : '<li class="none">' + esc(T('no_devices')) + '</li>';
 }
@@ -930,6 +996,9 @@ function bind() {
   });
 
   $('#ver').textContent = 'v' + VERSION;
+  $('#verTop').textContent = 'v' + VERSION;
+  document.querySelectorAll('.btnRename').forEach(b => { b.onclick = rename; });
+  renderMe();
 
   // 中文 / English 切换：不刷新页面，连接不会断
   $('#btnLang').onclick = () => {
@@ -937,7 +1006,7 @@ function bind() {
     document.title = T('title');
     if (noticeKey) showNotice();
     $('#feed').innerHTML = '';
-    render(); renderPeers(); setStatus();
+    render(); renderPeers(); setStatus(); renderHostWarn(); renderMe();
   };
 }
 

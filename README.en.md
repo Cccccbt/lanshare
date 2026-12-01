@@ -37,13 +37,25 @@ Add the page to your home screen to open it with one tap: on iPhone, Safari **Sh
 - 🖼 On the phone, tap **Save to Photos / Share** to save received photos and videos to your library
 - ⏳ Anything sent while the other side is offline is queued and **delivered automatically when it reconnects**; received files survive a page reload
 - 🔗 **Paired devices list** on the computer. Unpairing on either side, removing a device, or creating a new QR code is synced to the other side (right away if it's online, otherwise the next time it connects)
-- 🌐 **Works even when the devices are on different networks** (e.g. phone on cellular, computer at home), relayed and a bit slower
+- 🏷 **Name each device** (e.g. “Dorm PC”); the other side sees the new name right away
+- 🔢 The **version number** is shown for this device and the other one; you're reminded to reload if the other side is still on an old page
+- 🌐 The two devices must be able to **reach each other directly**: the same home Wi-Fi, or the computer on your phone's hotspot, works best (see “Network requirements”)
 
 ## How it works and privacy
 
 - The site is just a static page on GitHub Pages. There is no backend.
 - The two devices connect **directly over WebRTC**, and everything is encrypted in transit (DTLS). **Nothing is stored on any server.**
-- To find each other (signaling), the devices use the free public [PeerJS](https://peerjs.com) server. When a direct connection isn't possible (e.g. on school or office networks), traffic goes through PeerJS's public TURN relay. It's still encrypted, so the relay can't read it.
+- To find each other (signaling), the devices use the free public [PeerJS](https://peerjs.com) server. It only introduces them and never handles what you send.
+
+## Network requirements
+
+The two devices must be able to **reach each other directly**.
+
+- ✅ The same home Wi-Fi; the computer connected to your phone's Personal Hotspot
+- ⚠️ Different networks (e.g. phone on cellular, computer at home): sometimes works, depending on both routers
+- ❌ School, office, hotel and other public Wi-Fi: usually blocks devices from reaching each other
+
+When a direct connection fails, a relay (TURN) server is normally needed. The public relays PeerJS used to provide **have been shut down**, and there's currently no free relay that works without signing up, so there's no relay for now. When the devices can't connect, the page says so and suggests what to try instead of spinning forever.
 - The pairing link in the QR code acts as the **key**. Don't share it. If you think it leaked, click **New QR code**.
 
 ## Notes
@@ -51,7 +63,7 @@ Add the page to your home screen to open it with one tap: on iPhone, Safari **Sh
 - Keep the page open on the computer (a background tab is fine) so the phone can connect.
 - Leaving the browser on the phone drops the connection; it reconnects when you come back.
 - Large files are held in browser memory, so on a phone keep single files under a few hundred MB.
-- Can't connect? Check both networks, turn off VPNs or proxies, or connect the computer to your iPhone's Personal Hotspot.
+- Can't connect? Turn off VPNs or proxies. On school or other public networks, connect the computer to your phone's Personal Hotspot.
 
 ## Files
 

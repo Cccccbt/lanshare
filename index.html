@@ -43,6 +43,14 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 .brand{display:flex;align-items:center;gap:8px;font-size:17px;white-space:nowrap}
 .brand img{width:26px;height:26px;border-radius:7px}
 .sub{color:var(--muted);font-size:13px}
+.vtag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:0 5px;line-height:17px}
+.pv{font-size:11px;color:var(--muted);font-weight:400}
+.pv.old{color:var(--bad)}
+.merow{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);text-align:left}
+.merow b{color:var(--text)}
+.gme{border-top:0;padding-top:0;margin-top:8px}
+.warnline{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:8px 10px;text-align:left}
+@media (prefers-color-scheme:dark){.warnline{background:#2a2010;border-color:#5c4511;color:#fcd34d}}
 @media (max-width:400px){.sub{display:none}}
 .is-mobile .sub{display:none}
 .status{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);min-width:0}
@@ -136,7 +144,7 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="icon-180.png" alt=""><b>LanShare</b><span class="sub" data-i18n="sub">手机 ⇄ 电脑</span></div>
+  <div class="brand"><img src="icon-180.png" alt=""><b>LanShare</b><span class="vtag" id="verTop"></span><span class="sub" data-i18n="sub">手机 ⇄ 电脑</span></div>
   <div class="topr">
     <div class="status" id="status"><i></i><span data-i18n="status_starting">启动中…</span></div>
     <button class="langbtn" id="btnLang" type="button" data-i18n="lang_btn" data-i18n-title="lang_btn_title">EN</button>
@@ -190,16 +198,19 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
       <p class="hint" data-i18n="qr_hint">扫一次就记住了。在 Safari 里「分享 → 添加到主屏幕」，以后一点就连。手机和电脑不在同一个 Wi-Fi 也能连（会慢一点）。</p>
       <div class="peershead" data-i18n="paired_devices">已配对的设备</div>
       <ul class="peers" id="peers"></ul>
+      <p class="hint warnline" id="hostWarn" hidden></p>
+      <p class="hint merow"><span data-i18n="this_device">这台设备叫</span> <b class="meName"></b> · <button class="linkbtn btnRename" type="button" data-i18n="rename">改名</button></p>
       <p class="hint" data-i18n="remove_hint">「移除」后对方会同步解除配对；对方不在线时，等它下次打开网页就会同步。</p>
     </div>
 
     <div class="card guest-only">
       <div class="guest">
         <div class="gi" id="gIcon">💻</div>
-        <div class="gt"><b id="gName">电脑</b><span id="gState">连接中…</span></div>
+        <div class="gt"><b id="gName">电脑</b><span id="gState">连接中…</span> <small class="pv" id="gVer"></small></div>
         <button class="linkbtn" id="btnUnpair" type="button" data-i18n="unpair">解除配对</button>
       </div>
-      <p class="hint" id="gHelp" data-i18n="guest_help">一直连不上？在电脑上打开这个网站并保持页面开着。如果电脑换过二维码，请点「解除配对」后重新扫码。</p>
+      <p class="hint merow gme"><span data-i18n="this_device">这台设备叫</span> <b class="meName"></b> · <button class="linkbtn btnRename" type="button" data-i18n="rename">改名</button></p>
+      <p class="hint" id="gHelp">一直连不上？在电脑上打开这个网站并保持页面开着。如果电脑换过二维码，请点「解除配对」后重新扫码。</p>
     </div>
 
     <div class="card desktop-only">
@@ -215,13 +226,13 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 <div class="toast" id="toast"></div>
 
 <script src="vendor/peerjs.min.js"></script>
-<script src="i18n.js?v=5"></script>
+<script src="i18n.js?v=7"></script>
 <script>
 // Mac 上快捷键是 ⌘
 if (/Mac/.test(navigator.platform) && !(navigator.maxTouchPoints > 1)) { var hc = document.querySelector('[data-i18n="hint_composer"]'); if (hc) hc.dataset.i18n = 'hint_composer_mac'; }
 I18N.apply();
 </script>
-<script src="qr.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="qr.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
