@@ -1,0 +1,772 @@
+/*
+ * LanShare 网页版 —— iPhone ⇄ 电脑 互传
+ * 两台设备都打开这个网站，扫码配对后通过 WebRTC 点对点直连（加密），
+ * 文字和文件不经过任何服务器存储。配对（信令）用的是 PeerJS 公共服务器。
+ */
+(function () {
+'use strict';
+
+const VERSION = '1.0';
+const $ = s => document.querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const MB = 1024 * 1024;
+const CHUNK = 64 * 1024;
+const MAX_ITEMS = 200;
+const PERSIST_MAX = 300 * MB;          // 收到的文件小于这个大小会存进浏览器，刷新后还在
+const TEXT_AS_FILE = 200 * 1024;       // 超长文字改成 .txt 文件发送
+
+// ---------- 小工具 ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const URL_RE = /\bhttps?:\/\/[^\s<>"'，。！？、；：（）【】《》「」]+/gi;
+const isLink = t => !/\s/.test(t) && /^(https?:\/\/|www\.)\S+$/i.test(t);
+const rid = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a, b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join(''); };
+const newId = () => Date.now().toString(36) + rid(6);
+const stamp = () => { const d = new Date(), p = x => String(x).padStart(2, '0'); return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); };
+
+function linkify(t) {
+  let out = '', last = 0;
+  t.replace(URL_RE, (m, i) => {
+    out += esc(t.slice(last, i)) + '<a href="' + esc(m) + '" target="_blank" rel="noopener">' + esc(m) + '</a>';
+    last = i + m.length; return m;
+  });
+  return out + esc(t.slice(last));
+}
+function fmtSize(n) {
+  n = +n || 0; if (n < 1024) return n + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i];
+}
+function fmtTime(t) {
+  const d = new Date(t), now = new Date(), p = x => String(x).padStart(2, '0');
+  const hm = p(d.getHours()) + ':' + p(d.getMinutes());
+  return d.toDateString() === now.toDateString() ? hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+}
+const EXT_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
+  bmp: 'image/bmp', mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
+  pdf: 'application/pdf', txt: 'text/plain', md: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip' };
+const extOf = n => (String(n).split('.').pop() || '').toLowerCase();
+function safeName(n) {
+  n = String(n || '').replace(/[\\/]/g, '_').replace(/[\x00-\x1f<>:"|?*]/g, '_').trim().slice(0, 180);
+  return n || '文件_' + stamp();
+}
+function safeMime(mime, name) {
+  // 网页类文件一律按“下载”处理，不让它在本站里运行
+  if (/html|svg|xml|javascript|ecmascript/i.test(mime || '') || /^(html?|xhtml|svg|xml|js|mjs)$/.test(extOf(name))) return 'application/octet-stream';
+  return mime || EXT_MIME[extOf(name)] || 'application/octet-stream';
+}
+const canOpen = mime => /^(image|video|audio)\//.test(mime) || mime === 'application/pdf' || mime === 'text/plain';
+const isImgName = n => /^(jpe?g|png|gif|webp|heic|heif|bmp)$/.test(extOf(n));
+function ficon(name) {
+  const e = extOf(name);
+  if (/^(jpe?g|png|gif|webp|heic|heif|bmp|tiff?)$/.test(e)) return '🖼️';
+  if (/^(mp4|mov|m4v|avi|mkv|webm)$/.test(e)) return '🎬';
+  if (/^(mp3|m4a|wav|aac|flac|ogg)$/.test(e)) return '🎵';
+  if (e === 'pdf') return '📕';
+  if (/^(zip|rar|7z|gz|tar)$/.test(e)) return '🗜️';
+  if (/^(xlsx?|csv|numbers)$/.test(e)) return '📊';
+  if (/^(pptx?|key)$/.test(e)) return '📽️';
+  if (/^(docx?|pages|rtf|txt|md)$/.test(e)) return '📄';
+  return '📦';
+}
+
+// ---------- 设备信息 ----------
+const UA = navigator.userAgent;
+const IS_IOS = /iPhone|iPad|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_MOBILE = IS_IOS || /Android|Mobile/.test(UA);
+function deviceName() {
+  if (/iPhone/.test(UA)) return 'iPhone';
+  if (/iPad/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/Android/.test(UA)) return 'Android 手机';
+  if (/Windows/.test(UA)) return 'Windows 电脑';
+  if (/Macintosh/.test(UA)) return 'Mac';
+  if (/Linux|CrOS/.test(UA)) return '电脑';
+  return '设备';
+}
+const ME = deviceName();
+const isPhoneName = n => /iPhone|iPad|Android|手机/.test(n || '');
+const DID = store.get('ls_did', '') || (() => { const d = rid(12); store.set('ls_did', d); return d; })();
+
+// ---------- 角色：显示二维码的一方（host，一般是电脑）/ 扫码连接的一方（guest，一般是手机） ----------
+let myHostId = store.get('ls_hostid', '');
+if (!/^ls-[a-z0-9]{16}$/.test(myHostId)) { myHostId = 'ls-' + rid(16); store.set('ls_hostid', myHostId); }
+const hashParams = new URLSearchParams(location.hash.slice(1));
+let hostId = hashParams.get('c') || store.get('ls_paired', '');
+if (hostId === myHostId) { hostId = ''; store.del('ls_paired'); history.replaceState(null, '', location.pathname + location.search); }
+if (hashParams.get('c') && hostId) store.set('ls_paired', hostId);
+const role = hostId ? 'guest' : 'host';
+if (role === 'guest' && !location.hash) history.replaceState(null, '', location.pathname + location.search + '#c=' + hostId);
+document.documentElement.classList.add('role-' + role, IS_MOBILE ? 'is-mobile' : 'is-desktop');
+
+const pairUrl = () => location.origin + location.pathname + location.search + '#c=' + myHostId;
+
+// ---------- 设置（电脑端） ----------
+const settings = Object.assign({ autoCopy: true, autoDownload: true, notify: false }, store.get('ls_settings', {}));
+const saveSettings = () => store.set('ls_settings', settings);
+
+// ---------- IndexedDB：保存收到的文件 ----------
+const idb = (() => {
+  let dbp = null;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('lanshare', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+  const tx = (mode, fn) => db().then(d => new Promise((res, rej) => {
+    const t = d.transaction('files', mode), req = fn(t.objectStore('files'));
+    t.oncomplete = () => res(req && req.result);
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
+  }));
+  return {
+    put: (k, v) => tx('readwrite', s => s.put(v, k)),
+    get: k => tx('readonly', s => s.get(k)),
+    del: k => tx('readwrite', s => s.delete(k)).catch(() => {}),
+    clear: () => tx('readwrite', s => s.clear()).catch(() => {}),
+  };
+})();
+
+// ---------- 记录 ----------
+let items = store.get('ls_items', []);
+if (!Array.isArray(items)) items = [];
+items.forEach(it => {   // 页面刷新后，没发完/没收完的文件就失败了
+  if (it.kind === 'file' && ['sending', 'waiting', 'receiving'].includes(it.status)) it.status = 'failed';
+  if (it.kind !== 'file' && it.status === 'sending') it.status = 'waiting';
+});
+const blobs = new Map();      // id -> {blob, url}
+const outFiles = new Map();   // id -> File（这次打开页面后发出的文件）
+let unread = 0;
+
+function saveItems() {
+  store.set('ls_items', items.slice(0, MAX_ITEMS).map(it => { const c = Object.assign({}, it); delete c.progress; return c; }));
+}
+function setBlob(id, blob) {
+  const old = blobs.get(id); if (old) URL.revokeObjectURL(old.url);
+  blobs.set(id, { blob, url: URL.createObjectURL(blob) });
+}
+function dropBlob(id) {
+  const b = blobs.get(id); if (b) { URL.revokeObjectURL(b.url); blobs.delete(id); }
+  outFiles.delete(id); idb.del(id);
+}
+function addItem(it) {
+  items.unshift(it);
+  if (items.length > MAX_ITEMS) { items.slice(MAX_ITEMS).forEach(x => dropBlob(x.id)); items.length = MAX_ITEMS; }
+  saveItems(); render();
+}
+const findItem = id => items.find(x => x.id === id);
+function update(id, patch) {
+  const it = findItem(id); if (!it) return;
+  Object.assign(it, patch); saveItems(); renderItem(it);
+}
+let progT = new Map();
+function progress(id, p) {
+  const it = findItem(id); if (!it) return;
+  it.progress = p;
+  const now = performance.now();
+  if (p < 1 && (progT.get(id) || 0) + 150 > now) return;
+  progT.set(id, now);
+  const li = document.querySelector('.item[data-id="' + id + '"]');
+  if (!li) return;
+  const bar = li.querySelector('.bar i'), st = li.querySelector('.st');
+  if (bar) bar.style.width = (p * 100).toFixed(1) + '%';
+  if (st) st.textContent = statusText(it);
+}
+
+// ---------- 界面渲染 ----------
+let toastT;
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
+  clearTimeout(toastT); toastT = setTimeout(() => { t.className = 'toast'; }, 2600);
+}
+const showErr = e => toast((e && e.message) || String(e || '出错了'), true);
+const otherSide = () => role === 'host' ? '手机' : '电脑';
+
+function statusText(it) {
+  const pct = it.progress != null ? Math.round(it.progress * 100) + '%' : '';
+  if (it.dir === 'in') {
+    if (it.status === 'receiving') return '接收中 ' + pct;
+    if (it.status === 'failed') return '接收中断了，请让对方重新发送';
+    if (it.kind === 'file' && !blobs.has(it.id) && it.status === 'done') return it.stored === false ? '文件只在当时打开的页面里，刷新后已清除' : '';
+    return '';
+  }
+  switch (it.status) {
+    case 'waiting': return '⏳ 等' + otherSide() + '连上后自动发送';
+    case 'sending': return '发送中 ' + pct;
+    case 'sent': return '已发出';
+    case 'delivered': return '✓ 已送达';
+    case 'failed': return '没发出去（页面刷新过），请重新发送';
+  }
+  return '';
+}
+
+function itemHTML(it) {
+  const inbound = it.dir === 'in';
+  const who = inbound ? (isPhoneName(it.from) ? '📱 ' : '💻 ') + esc(it.from || '对方') : '↗ 我发出的';
+  let body = '', acts = '';
+  if (it.kind === 'link') {
+    const href = /^https?:/i.test(it.text) ? it.text : 'https://' + it.text;
+    body = '<a class="lnk" href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(it.text) + '</a>';
+    acts = '<a class="btn" href="' + esc(href) + '" target="_blank" rel="noopener">↗ 打开</a><button class="btn" data-act="copy" type="button">复制</button>';
+  } else if (it.kind === 'text') {
+    const long = it.text.length > 400 || it.text.split('\n').length > 8;
+    body = '<div class="txt' + (long ? ' clamp' : '') + '">' + linkify(it.text) + '</div>';
+    acts = '<button class="btn" data-act="copy" type="button">复制</button>';
+    if (long) acts += '<button class="btn" data-act="more" type="button">展开</button>';
+    const m = it.text.match(URL_RE);
+    if (m) acts += '<a class="btn" href="' + esc(m[0]) + '" target="_blank" rel="noopener">↗ 打开链接</a>';
+  } else {
+    const b = blobs.get(it.id);
+    if (b && isImgName(it.name)) body += '<img class="thumb" src="' + b.url + '" alt="" data-act="open" onerror="this.remove()">';
+    body += '<div class="file"><div class="ficon">' + ficon(it.name) + '</div><div class="fmeta"><div class="fname">' + esc(it.name) +
+      '</div><div class="fsize">' + fmtSize(it.size) + '</div></div></div>';
+    if (b && it.status !== 'receiving') {
+      acts = '<a class="btn" href="' + b.url + '" download="' + esc(it.name) + '">⬇ 下载</a>';
+      if (canOpen(b.blob.type)) acts += '<button class="btn" data-act="open" type="button">打开</button>';
+      if (IS_MOBILE && navigator.canShare) acts += '<button class="btn" data-act="share" type="button">' + (/^(image|video)\//.test(b.blob.type) ? '存到相册 / 分享' : '分享 / 存到文件') + '</button>';
+    }
+  }
+  const st = statusText(it);
+  const busy = it.status === 'sending' || it.status === 'receiving';
+  return '<li class="item ' + (inbound ? 'in' : 'out') + '" data-id="' + esc(it.id) + '">' +
+    '<div class="meta"><span class="who">' + who + '</span><span>' + fmtTime(it.ts) + '</span>' +
+    '<button class="x" data-act="del" type="button" title="删除这条记录">✕</button></div>' + body +
+    (busy ? '<div class="bar"><i style="width:' + ((it.progress || 0) * 100).toFixed(1) + '%"></i></div>' : '') +
+    (st ? '<div class="st' + (it.status === 'failed' ? ' bad' : it.status === 'delivered' ? ' ok' : '') + '">' + esc(st) + '</div>' : '') +
+    (acts ? '<div class="acts">' + acts + '</div>' : '') + '</li>';
+}
+function makeLi(it) {
+  const t = document.createElement('template'); t.innerHTML = itemHTML(it).trim();
+  return t.content.firstChild;
+}
+function renderItem(it) {
+  const old = document.querySelector('.item[data-id="' + it.id + '"]');
+  if (!old) return render();
+  const li = makeLi(it);
+  if (old.classList.contains('flash')) li.classList.add('flash');
+  const clamp = old.querySelector('.txt:not(.clamp)'); if (clamp && li.querySelector('.txt')) li.querySelector('.txt').classList.remove('clamp');
+  old.replaceWith(li);
+}
+function render() {
+  const feed = $('#feed'), old = new Map();
+  for (const li of Array.from(feed.children)) old.set(li.dataset.id, li);
+  const list = items.map(it => { const li = old.get(it.id); if (li) { old.delete(it.id); return li; } return makeLi(it); });
+  old.forEach(li => li.remove());
+  list.forEach((li, i) => { if (feed.children[i] !== li) feed.insertBefore(li, feed.children[i] || null); });
+  $('#empty').hidden = items.length > 0;
+}
+
+// ---------- 复制 / 打开 / 分享 ----------
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).then(() => toast('已复制'), () => legacyCopy(t));
+  } else legacyCopy(t);
+}
+function legacyCopy(t) {
+  const ta = document.createElement('textarea');
+  ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:-9999px;font-size:16px';
+  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.remove();
+  toast(ok ? '已复制' : '复制失败，请长按文字手动复制', !ok);
+}
+function downloadBlob(id, name) {
+  const b = blobs.get(id); if (!b) return;
+  const a = document.createElement('a'); a.href = b.url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function shareItem(it) {
+  const b = blobs.get(it.id); if (!b) return;
+  const f = new File([b.blob], it.name, { type: b.blob.type || 'application/octet-stream' });
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    navigator.share({ files: [f] }).catch(e => { if (e && e.name !== 'AbortError') showErr(e); });
+  } else downloadBlob(it.id, it.name);
+}
+
+// ---------- 连接 ----------
+let peer = null, serverOk = false, idTakenTries = 0, connecting = false, retryT = null, hostOffline = false, fatal = '';
+const conns = new Map();   // key -> {conn, key, name, rx, q, waitPong}
+const openConns = () => Array.from(conns.values()).filter(s => s.conn.open);
+
+function peerOptions() {
+  const o = { debug: 1 };
+  const s = new URLSearchParams(location.search).get('server');   // 自建信令服务器：?server=主机:端口
+  if (s) {
+    const [h, p] = s.split(':');
+    Object.assign(o, { host: h, port: +p || 443, path: '/', secure: !/^(localhost|127\.0\.0\.1)$/.test(h) });
+  }
+  return o;
+}
+
+function startPeer() {
+  if (typeof Peer === 'undefined') { fatal = '连接组件没有加载出来，请检查网络后刷新页面'; setStatus(); return; }
+  if (peer && !peer.destroyed) { try { peer.destroy(); } catch (e) {} }
+  peer = role === 'host' ? new Peer(myHostId, peerOptions()) : new Peer(peerOptions());
+  peer.on('open', () => {
+    serverOk = true; idTakenTries = 0; fatal = '';
+    setStatus();
+    if (role === 'guest') connectHost();
+  });
+  peer.on('connection', c => { if (role === 'host') acceptConn(c); else c.close(); });
+  peer.on('disconnected', () => {
+    serverOk = false; setStatus();
+    setTimeout(() => { if (peer && !peer.destroyed && peer.disconnected) { try { peer.reconnect(); } catch (e) {} } }, 2000);
+  });
+  peer.on('error', onPeerError);
+}
+
+function onPeerError(err) {
+  const type = err && err.type;
+  console.warn('[peer]', type, err);
+  if (type === 'peer-unavailable') {           // 电脑那边没打开网站
+    connecting = false; hostOffline = true; setStatus(); retry(5000); return;
+  }
+  if (type === 'unavailable-id') {             // 刚刷新，服务器还没释放旧连接；或者另一个标签页也开着
+    idTakenTries++;
+    if (idTakenTries > 6) { fatal = '这个网站好像已经在另一个标签页里打开了。请关掉多余的标签页后刷新。'; setStatus(); return; }
+    setTimeout(startPeer, 2500); return;
+  }
+  if (type === 'browser-incompatible') { fatal = '这个浏览器不支持点对点连接，请换用 Safari / Chrome / Edge'; setStatus(); return; }
+  if (type === 'invalid-id' && role === 'host') { store.del('ls_hostid'); location.reload(); return; }
+  serverOk = false; setStatus();
+  setTimeout(() => {
+    if (!peer || peer.destroyed) startPeer();
+    else if (peer.disconnected) { try { peer.reconnect(); } catch (e) { startPeer(); } }
+    else if (role === 'guest') connectHost();
+  }, 4000);
+}
+
+function retry(ms) { clearTimeout(retryT); retryT = setTimeout(connectHost, ms); }
+
+function connectHost() {
+  clearTimeout(retryT);
+  if (role !== 'guest') return;
+  if (!peer || peer.destroyed) { startPeer(); return; }
+  if (peer.disconnected) { try { peer.reconnect(); } catch (e) { startPeer(); } return; }
+  if (openConns().length || connecting) return;
+  connecting = true; setStatus();
+  const c = peer.connect(hostId, { reliable: true, serialization: 'raw', metadata: { did: DID, name: ME } });
+  const to = setTimeout(() => { if (!c.open) { connecting = false; try { c.close(); } catch (e) {} setStatus(); retry(3000); } }, 15000);
+  c.on('open', () => {
+    clearTimeout(to); connecting = false; hostOffline = false;
+    const st = attach(c, 'host', '电脑');
+    send(st, { t: 'hello', name: ME });
+    flushWaiting(st);
+    setStatus();
+  });
+  c.on('error', e => console.warn('[conn]', e));
+}
+
+function acceptConn(c) {
+  const md = c.metadata || {};
+  c.on('open', () => {
+    const key = String(md.did || c.peer);
+    const old = conns.get(key);
+    if (old && old.conn !== c) { old.replaced = true; try { old.conn.close(); } catch (e) {} }
+    const st = attach(c, key, String(md.name || '设备').slice(0, 40));
+    send(st, { t: 'hello', name: ME });
+    flushWaiting(st);
+    renderPeers(); setStatus();
+  });
+  c.on('error', e => console.warn('[conn]', e));
+}
+
+function attach(c, key, name) {
+  const st = { conn: c, key, name, rx: null, q: Promise.resolve(), waitPong: 0 };
+  conns.set(key, st);
+  c.on('data', d => onData(st, d));
+  c.on('close', () => onClose(st));
+  const pc = c.peerConnection;
+  if (pc) pc.addEventListener('connectionstatechange', () => {
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') { try { c.close(); } catch (e) {} }
+  });
+  return st;
+}
+
+function onClose(st) {
+  if (conns.get(st.key) === st) conns.delete(st.key);
+  if (st.rx) { if (!st.rx.skip) update(st.rx.id, { status: 'failed' }); st.rx = null; }
+  renderPeers(); setStatus();
+  if (role === 'guest') retry(1500);
+}
+
+function send(st, obj) {
+  try { st.conn.send(JSON.stringify(obj)); } catch (e) { console.warn(e); }
+}
+
+// ---------- 收消息 ----------
+function onData(st, d) {
+  st.waitPong = 0;
+  if (typeof d === 'string') {
+    let m; try { m = JSON.parse(d); } catch (e) { return; }
+    handleMsg(st, m);
+    return;
+  }
+  const rx = st.rx; if (!rx) return;
+  const n = d.byteLength != null ? d.byteLength : (d.size || 0);
+  rx.got += n;
+  if (rx.skip) return;
+  rx.parts.push(d);
+  progress(rx.id, rx.size ? rx.got / rx.size : 1);
+}
+
+function handleMsg(st, m) {
+  switch (m.t) {
+    case 'hello':
+      st.name = String(m.name || st.name).slice(0, 40); renderPeers(); setStatus(); break;
+    case 'ping': send(st, { t: 'pong' }); break;
+    case 'pong': break;
+    case 'text': {
+      if (!findItem(m.id)) {
+        const text = String(m.text || '');
+        addItem({ id: String(m.id), kind: isLink(text) ? 'link' : 'text', dir: 'in', from: st.name, ts: Date.now(), text });
+        onIncoming(findItem(String(m.id)));
+        autoCopy(text);
+      }
+      send(st, { t: 'ack', id: m.id });
+      break;
+    }
+    case 'file': {
+      const id = String(m.id), name = safeName(m.name);
+      const exists = findItem(id);
+      st.rx = { id, name, size: +m.size || 0, mime: safeMime(m.mime, name), parts: [], got: 0, skip: !!(exists && exists.status === 'done') };
+      if (!st.rx.skip) {
+        if (exists) update(id, { status: 'receiving', progress: 0 });
+        else addItem({ id, kind: 'file', dir: 'in', from: st.name, ts: Date.now(), name, size: st.rx.size, status: 'receiving', progress: 0 });
+      }
+      break;
+    }
+    case 'file-end': finishRx(st, String(m.id)); break;
+    case 'ack': {
+      const it = findItem(String(m.id));
+      if (it && it.dir === 'out' && it.status !== 'delivered') update(it.id, { status: 'delivered', progress: null });
+      break;
+    }
+    case 'clip-req': answerClipRequest(st); break;
+    case 'notice': toast(String(m.text || ''), !!m.bad); break;
+  }
+}
+
+async function finishRx(st, id) {
+  const rx = st.rx; st.rx = null;
+  if (!rx || rx.id !== id) return;
+  if (rx.skip) { send(st, { t: 'ack', id }); return; }
+  if (rx.got !== rx.size) { update(id, { status: 'failed' }); return; }
+  const blob = new Blob(rx.parts, { type: rx.mime });
+  setBlob(id, blob);
+  let stored = false;
+  if (blob.size <= PERSIST_MAX) { try { await idb.put(id, blob); stored = true; } catch (e) { console.warn('idb', e); } }
+  update(id, { status: 'done', stored, progress: null });
+  send(st, { t: 'ack', id });
+  const it = findItem(id);
+  onIncoming(it);
+  if (!IS_MOBILE && settings.autoDownload) downloadBlob(id, rx.name);
+}
+
+function onIncoming(it) {
+  if (!it) return;
+  const li = document.querySelector('.item[data-id="' + it.id + '"]'); if (li) li.classList.add('flash');
+  if (document.hidden || !document.hasFocus()) { unread++; document.title = '(' + unread + ') LanShare 互传'; }
+  if (!IS_MOBILE && settings.notify && 'Notification' in window && Notification.permission === 'granted' && !document.hasFocus()) {
+    try {
+      const n = new Notification('来自 ' + (it.from || '手机'), { body: it.kind === 'file' ? '📎 ' + it.name : it.text.slice(0, 140), icon: 'icon-192.png', tag: it.id });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch (e) {}
+  }
+}
+
+// 电脑上自动复制手机发来的文字（页面在后台时浏览器不让写剪贴板，就等回到页面时再复制）
+let pendingCopy = null;
+function autoCopy(text) {
+  if (IS_MOBILE || !settings.autoCopy || !navigator.clipboard) return;
+  if (!document.hasFocus()) { pendingCopy = text; return; }
+  navigator.clipboard.writeText(text).then(() => toast('已复制到剪贴板'), () => { pendingCopy = text; });
+}
+
+// ---------- 发消息 ----------
+function sendText(text) {
+  if (new Blob([text]).size > TEXT_AS_FILE) {
+    sendFiles([new File([text], '文字_' + stamp() + '.txt', { type: 'text/plain' })]);
+    return;
+  }
+  const it = { id: newId(), kind: isLink(text) ? 'link' : 'text', dir: 'out', ts: Date.now(), text, status: 'waiting' };
+  addItem(it); deliver(it);
+}
+function sendFiles(list) {
+  for (const f of Array.from(list || [])) {
+    const name = safeName(f.name || ('文件_' + stamp()));
+    const it = { id: newId(), kind: 'file', dir: 'out', ts: Date.now(), name, size: f.size, status: 'waiting' };
+    outFiles.set(it.id, f); setBlob(it.id, f);
+    addItem(it); deliver(it);
+  }
+}
+function deliver(it) {
+  const ts = openConns();
+  if (!ts.length) { update(it.id, { status: 'waiting' }); return; }
+  ts.forEach(st => enqueue(st, it));
+}
+function enqueue(st, it) {
+  st.q = st.q.then(() => sendItem(st, it)).catch(e => { console.warn(e); });
+}
+async function sendItem(st, it) {
+  if (!findItem(it.id)) return;               // 已被删除
+  if (!st.conn.open) { if (it.status !== 'delivered') update(it.id, { status: 'waiting' }); return; }
+  if (it.kind !== 'file') {
+    send(st, { t: 'text', id: it.id, text: it.text });
+    if (it.status !== 'delivered') update(it.id, { status: 'sent' });
+    return;
+  }
+  const f = outFiles.get(it.id);
+  if (!f) { update(it.id, { status: 'failed' }); return; }
+  update(it.id, { status: 'sending', progress: 0 });
+  send(st, { t: 'file', id: it.id, name: it.name, size: f.size, mime: f.type || '' });
+  const dc = st.conn.dataChannel, pc = st.conn.peerConnection;
+  const max = (pc && pc.sctp && pc.sctp.maxMessageSize) || CHUNK;
+  const chunk = Math.max(16 * 1024, Math.min(CHUNK, max));
+  let off = 0;
+  while (off < f.size) {
+    while (st.conn.open && (dc.bufferedAmount > 4 * MB || st.conn.bufferSize > 0)) await sleep(10);
+    if (!st.conn.open || !findItem(it.id)) { if (findItem(it.id)) update(it.id, { status: 'waiting', progress: null }); return; }
+    const buf = await f.slice(off, off + chunk).arrayBuffer();
+    st.conn.send(buf);
+    off += buf.byteLength;
+    progress(it.id, f.size ? off / f.size : 1);
+  }
+  send(st, { t: 'file-end', id: it.id });
+  const cur = findItem(it.id);
+  if (cur && cur.status !== 'delivered') update(it.id, { status: 'sent', progress: null });
+}
+function flushWaiting(st) {
+  // 连上之后，把之前没送达的内容补发（文字 10 分钟内、本次打开页面后选的文件）
+  const now = Date.now();
+  items.filter(it => it.dir === 'out' && (it.status === 'waiting' || it.status === 'sent' || it.status === 'sending'))
+    .filter(it => it.kind === 'file' ? outFiles.has(it.id) : (it.status === 'waiting' || now - it.ts < 10 * 60 * 1000))
+    .reverse()
+    .forEach(it => enqueue(st, it));
+}
+
+// ---------- 剪贴板 ----------
+async function readClipboard() {
+  if (!navigator.clipboard) throw new Error('浏览器不支持读取剪贴板');
+  if (navigator.clipboard.read) {
+    try {
+      const list = await navigator.clipboard.read();
+      for (const ci of list) {
+        const img = ci.types.find(t => t.startsWith('image/'));
+        if (img) { const b = await ci.getType(img); return { file: new File([b], '截图_' + stamp() + '.' + (img.split('/')[1] || 'png'), { type: img }) }; }
+      }
+      for (const ci of list) {
+        if (ci.types.includes('text/plain')) { const t = await (await ci.getType('text/plain')).text(); if (t.trim()) return { text: t }; }
+      }
+      return null;
+    } catch (e) { /* 有的浏览器只支持 readText */ }
+  }
+  const t = await navigator.clipboard.readText();
+  return t && t.trim() ? { text: t } : null;
+}
+async function sendClipboard() {
+  try {
+    const r = await readClipboard();
+    if (!r) { toast('剪贴板是空的', true); return false; }
+    if (r.text) sendText(r.text.trim()); else sendFiles([r.file]);
+    return true;
+  } catch (e) { toast('读取剪贴板失败：请在浏览器提示时选“允许”', true); return false; }
+}
+async function answerClipRequest(st) {
+  if (!document.hasFocus()) {
+    send(st, { t: 'notice', bad: true, text: '电脑上的 LanShare 页面不在最前面，读不到剪贴板。请在电脑上点一下这个页面再试，或在电脑上点「发送剪贴板」' });
+    return;
+  }
+  try {
+    const r = await readClipboard();
+    if (!r) { send(st, { t: 'notice', bad: true, text: '电脑剪贴板是空的' }); return; }
+    if (r.text) sendText(r.text.trim()); else sendFiles([r.file]);
+  } catch (e) {
+    send(st, { t: 'notice', bad: true, text: '电脑浏览器没有允许读取剪贴板，请在电脑上点「发送剪贴板」并允许' });
+  }
+}
+
+// ---------- 状态显示 ----------
+function setStatus() {
+  const s = $('#status'), label = s.querySelector('span');
+  const live = openConns();
+  let ok = false, text;
+  if (fatal) text = '出错了';
+  else if (role === 'host') {
+    if (live.length) { ok = true; text = '已连接 ' + live.map(x => x.name).join('、'); }
+    else text = serverOk ? '等待手机扫码' : '正在连接配对服务器…';
+  } else {
+    if (live.length) { ok = true; text = '已连接 ' + live[0].name; }
+    else if (hostOffline) text = '电脑那边没打开';
+    else text = '正在连接电脑…';
+  }
+  s.classList.toggle('ok', ok); s.classList.toggle('bad', !ok && (!!fatal || hostOffline));
+  label.textContent = text;
+  const f = $('#fatal'); f.hidden = !fatal; f.textContent = fatal;
+  if (role === 'guest') {
+    $('#gState').textContent = live.length ? '已连接 ✓' : hostOffline ? '电脑上的页面没打开' : '连接中…';
+    $('#gName').textContent = live.length ? live[0].name : '电脑';
+    $('#gHelp').hidden = !!live.length;
+  }
+  $('#mobileHostHint').hidden = !(role === 'host' && IS_MOBILE && !live.length);
+}
+function renderPeers() {
+  if (role !== 'host') return;
+  const live = openConns();
+  $('#peers').innerHTML = live.length
+    ? live.map(s => '<li><i></i>' + (isPhoneName(s.name) ? '📱 ' : '💻 ') + esc(s.name) + '</li>').join('')
+    : '<li class="none">还没有设备连接</li>';
+}
+
+// ---------- 事件绑定 ----------
+function bind() {
+  const ta = $('#txt');
+  const doSend = () => {
+    const t = ta.value;
+    if (!t.trim()) { ta.focus(); return; }
+    sendText(t.trim()); ta.value = '';
+    if (!openConns().length) toast(otherSide() + '还没连上，连上后会自动发送');
+  };
+  $('#btnSend').onclick = doSend;
+  ta.addEventListener('keydown', e => {
+    if (!IS_MOBILE && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); doSend(); }
+  });
+  $('#btnFile').onclick = () => $('#file').click();
+  $('#file').onchange = e => { const fs = Array.from(e.target.files || []); e.target.value = ''; sendFiles(fs); };
+  $('#btnPull').onclick = () => {
+    if (role === 'host') { sendClipboard(); return; }
+    const live = openConns();
+    if (!live.length) { toast('还没连上电脑', true); return; }
+    send(live[0], { t: 'clip-req' });
+    toast('正在向电脑要剪贴板…');
+  };
+  $('#btnClear').onclick = () => {
+    if (!items.length) return;
+    if (!confirm('清空这台设备上的所有记录？')) return;
+    items.forEach(it => dropBlob(it.id)); items = []; idb.clear(); saveItems(); render();
+  };
+  $('#feed').addEventListener('click', e => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const li = b.closest('.item'), id = li && li.dataset.id, it = findItem(id); if (!it) return;
+    const act = b.dataset.act;
+    if (act === 'copy') copyText(it.text);
+    else if (act === 'more') { const c = li.querySelector('.txt').classList.toggle('clamp'); b.textContent = c ? '展开' : '收起'; }
+    else if (act === 'open') { const bl = blobs.get(id); if (bl) { if (canOpen(bl.blob.type)) window.open(bl.url, '_blank'); else downloadBlob(id, it.name); } }
+    else if (act === 'share') shareItem(it);
+    else if (act === 'del') { items = items.filter(x => x.id !== id); dropBlob(id); saveItems(); render(); }
+  });
+
+  const resetTitle = () => { unread = 0; document.title = 'LanShare 互传'; };
+  window.addEventListener('focus', () => {
+    resetTitle();
+    if (pendingCopy && navigator.clipboard) {
+      const t = pendingCopy; pendingCopy = null;
+      navigator.clipboard.writeText(t).then(() => toast('已把收到的文字复制到剪贴板'), () => {});
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    resetTitle();
+    // 手机切回来：检查连接是不是还活着
+    if (peer && !peer.destroyed && peer.disconnected) { try { peer.reconnect(); } catch (e) {} }
+    for (const st of conns.values()) {
+      const pc = st.conn.peerConnection;
+      if (pc && ['disconnected', 'failed', 'closed'].includes(pc.iceConnectionState)) { try { st.conn.close(); } catch (e) {} continue; }
+      st.waitPong = 0;
+    }
+    if (role === 'guest') { pingAll(); connectHost(); }
+  });
+  window.addEventListener('pageshow', e => { if (e.persisted && role === 'guest') connectHost(); });
+
+  // 二维码 / 配对
+  if (role === 'host') {
+    $('#qr').innerHTML = QR.svg(pairUrl());
+    $('#pairLink').textContent = pairUrl();
+    $('#btnCopyLink').onclick = () => copyText(pairUrl());
+    $('#btnNewQr').onclick = () => {
+      if (!confirm('换一个新的二维码？之前配对过的手机需要重新扫码。')) return;
+      store.set('ls_hostid', 'ls-' + rid(16)); location.reload();
+    };
+  } else {
+    $('#btnUnpair').onclick = () => {
+      if (!confirm('解除和这台电脑的配对？')) return;
+      store.del('ls_paired'); location.href = location.pathname + location.search;
+    };
+  }
+
+  // 电脑端设置
+  const bindChk = (sel, key, before) => {
+    const el = $(sel); el.checked = !!settings[key];
+    el.onchange = async () => {
+      if (before && el.checked && !(await before())) { el.checked = false; return; }
+      settings[key] = el.checked; saveSettings();
+    };
+  };
+  bindChk('#optCopy', 'autoCopy');
+  bindChk('#optDownload', 'autoDownload');
+  bindChk('#optNotify', 'notify', async () => {
+    if (!('Notification' in window)) { toast('这个浏览器不支持通知', true); return false; }
+    const p = await Notification.requestPermission();
+    if (p !== 'granted') { toast('浏览器没有允许通知', true); return false; }
+    return true;
+  });
+  if (settings.notify && (!('Notification' in window) || Notification.permission !== 'granted')) $('#optNotify').checked = false;
+
+  // 拖拽和粘贴
+  const drop = $('#drop'); let depth = 0;
+  const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf('Files') >= 0;
+  addEventListener('dragenter', e => { if (hasFiles(e)) { depth++; drop.classList.add('on'); e.preventDefault(); } });
+  addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; drop.classList.remove('on'); } });
+  addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+  addEventListener('drop', e => {
+    depth = 0; drop.classList.remove('on');
+    if (hasFiles(e)) { e.preventDefault(); sendFiles(e.dataTransfer.files); }
+  });
+  addEventListener('paste', e => {
+    const cd = e.clipboardData; if (!cd) return;
+    if (cd.files && cd.files.length) { e.preventDefault(); sendFiles(cd.files); return; }
+    if (e.target !== ta) { const t = cd.getData('text'); if (t) { e.preventDefault(); ta.value = t; ta.focus(); } }
+  });
+
+  $('#ver').textContent = 'v' + VERSION;
+}
+
+function pingAll() {
+  for (const st of conns.values()) {
+    if (!st.conn.open) continue;
+    if (st.waitPong && Date.now() - st.waitPong > 8000) { try { st.conn.close(); } catch (e) {} continue; }
+    if (!st.waitPong) st.waitPong = Date.now();
+    send(st, { t: 'ping' });
+  }
+}
+
+async function loadStoredBlobs() {
+  for (const it of items) {
+    if (it.kind !== 'file' || it.dir !== 'in' || !it.stored || blobs.has(it.id)) continue;
+    try {
+      const b = await idb.get(it.id);
+      if (b) { setBlob(it.id, b); renderItem(it); } else update(it.id, { stored: false });
+    } catch (e) { /* 隐私模式等情况下没有 IndexedDB */ }
+  }
+}
+
+// ---------- 启动 ----------
+bind();
+render();
+renderPeers();
+setStatus();
+loadStoredBlobs();
+startPeer();
+setInterval(() => {
+  if (document.hidden) return;
+  if (role === 'guest') { pingAll(); if (!openConns().length) connectHost(); }
+}, 5000);
+
+// 测试用
+window.__ls = { get items() { return items; }, get conns() { return conns; }, blobs, role, pairUrl };
+})();
