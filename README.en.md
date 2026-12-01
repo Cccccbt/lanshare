@@ -66,7 +66,7 @@ Only needed when the devices **can't connect**, e.g. on school, office or public
 1. Sign up at <https://www.expressturn.com/signup> and log in.
 2. In the dashboard, find three things: the **server address**, the **username** (turn_username) and the **password** (turn_password).
 3. Open LanShare on the computer and expand **Relay server (optional)** on the right:
-   - Server: the address shown in the dashboard, e.g. `relay1.expressturn.com:3478`
+   - Server: the address shown in the dashboard, usually `free.expressturn.com:3478` for free accounts
    - Username and password: copy them from the dashboard
 4. Click **Save and test**. When you see the green “Relay server is on”, you're done. From then on, when the devices can't connect directly, traffic goes through the relay, still end-to-end encrypted.
 

@@ -66,7 +66,7 @@
 1. 打开 <https://www.expressturn.com/signup> 注册账号并登录。
 2. 在控制台（Dashboard）里找到三样东西：**服务器地址**、**用户名**（turn_username）、**密码**（turn_password）。
 3. 在电脑上打开 LanShare，展开右边的「中转服务器（可选）」：
-   - 服务器：填控制台里显示的地址，比如 `relay1.expressturn.com:3478`
+   - 服务器：填控制台里显示的地址，免费账号一般是 `free.expressturn.com:3478`
    - 用户名、密码：照着控制台复制
 4. 点「保存并测试」。看到绿色的“中转服务器已开启”就好了；之后两台设备连不通时会自动走中转，内容仍然是端到端加密的。
 
