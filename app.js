@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-const VERSION = '1.7';
+const VERSION = '1.8';
 const $ = s => document.querySelector(s);
 const T = (k, v) => I18N.t(k, v);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -103,6 +103,7 @@ const dnS = n => { n = String(n || 'device'); return DEV_KEYS[n] ? T(DEV_KEYS[n]
 const isPhoneName = n => /iPhone|iPad|Android|手机|phone/i.test(n || '');
 // 图标按对方告诉我们的设备类型来；旧版本没发类型，就按名字猜
 const devIcon = (name, kind) => ((kind ? kind === 'phone' : isPhoneName(name)) ? '📱 ' : '💻 ');
+store.del('ls_turn');   // 中转服务器功能已经去掉：把以前保存过的中转账号从浏览器里删掉
 const DID = store.get('ls_did', '') || (() => { const d = rid(12); store.set('ls_did', d); return d; })();
 
 // ---------- 角色：显示二维码的一方（host，一般是电脑）/ 扫码连接的一方（guest，一般是手机） ----------
@@ -191,7 +192,7 @@ items.forEach(it => {   // 页面刷新后，没发完/没收完的文件就失�
 });
 const blobs = new Map();      // id -> {blob, url}
 const outFiles = new Map();   // id -> File（这次打开页面后发出的文件）
-let unread = 0, noticeKey = null, relayStateFn = null;
+let unread = 0, noticeKey = null;
 
 function saveItems() {
   store.set('ls_items', items.slice(0, MAX_ITEMS).map(it => { const c = Object.assign({}, it); delete c.progress; return c; }));
@@ -343,46 +344,9 @@ let peer = null, serverOk = false, idTakenTries = 0, connecting = false, retryT 
 const conns = new Map();   // key -> {conn, key, name, rx, q, waitPong}
 const openConns = () => Array.from(conns.values()).filter(s => s.conn.open);
 
-// ---------- 中转服务器（可选，账号只存在本机浏览器里） ----------
-const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
-let iceServers = STUN.slice();
-let turnCfg = store.get('ls_turn', null);   // {server, user, pass}
-if (!turnCfg || !turnCfg.server) turnCfg = null;
-// 支持三种写法：主机[:端口]（配用户名密码）；Metered 等给的“获取凭据”链接（https://…）；直接粘贴 iceServers 的 JSON
-async function turnServers(cfg) {
-  if (!cfg || !cfg.server) return [];
-  const s = cfg.server.trim();
-  if (/^https?:\/\//i.test(s)) { const j = await (await fetch(s)).json(); return Array.isArray(j) ? j : (j.iceServers || []); }
-  if (/^[\[{]/.test(s)) { const j = JSON.parse(s); return Array.isArray(j) ? j : (j.iceServers || [j]); }
-  let hp = s.replace(/^turns?:\/*/i, '').replace(/[?/].*$/, '');
-  if (!/:\d+$/.test(hp)) hp += ':3478';
-  const port = +hp.split(':').pop();
-  const urls = port === 443 ? ['turns:' + hp + '?transport=tcp', 'turn:' + hp + '?transport=tcp']
-    : ['turn:' + hp + '?transport=udp', 'turn:' + hp + '?transport=tcp'];
-  return [{ urls, username: cfg.user || '', credential: cfg.pass || '' }];
-}
-async function loadTurn() {
-  try { iceServers = STUN.concat(await turnServers(turnCfg)); } catch (e) { console.warn('turn config', e); iceServers = STUN.slice(); }
-}
-// 测试：只用中转去收集地址，能拿到 relay 地址就说明服务器和账号都没问题
-async function testTurn(cfg) {
-  const servers = await turnServers(cfg);
-  if (!servers.length) return false;
-  const pc = new RTCPeerConnection({ iceServers: servers, iceTransportPolicy: 'relay' });
-  let ok = false;
-  pc.onicecandidate = e => { if (e.candidate && / typ relay/.test(e.candidate.candidate)) ok = true; };
-  pc.createDataChannel('t');
-  await pc.setLocalDescription(await pc.createOffer());
-  const t0 = Date.now();
-  while (!ok && pc.iceGatheringState !== 'complete' && Date.now() - t0 < 10000) await sleep(200);
-  pc.close();
-  return ok;
-}
-
 function peerOptions() {
-  // PeerJS 自带的公共 TURN 中转服务器已经停用（域名都解析不到了）；中转用用户自己在设置里填的
-  const o = { debug: 1, config: { iceServers } };
-  if (new URLSearchParams(location.search).get('relay') === 'only') o.config.iceTransportPolicy = 'relay';   // 诊断用：强制只走中转
+  // PeerJS 自带的公共 TURN 中转服务器已经停用（域名都解析不到了），只留 STUN
+  const o = { debug: 1, config: { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] } };
   const s = new URLSearchParams(location.search).get('server');   // 自建信令服务器：?server=主机:端口
   if (s) {
     const [h, p] = s.split(':');
@@ -1034,26 +998,6 @@ function bind() {
 
   $('#ver').textContent = 'v' + VERSION;
   $('#verTop').textContent = 'v' + VERSION;
-  // 中转服务器设置
-  const relayState = () => { $('#relayState').textContent = T(turnCfg ? 'relay_on_state' : 'relay_off_state'); $('#relayState').classList.toggle('on', !!turnCfg); };
-  relayState(); relayStateFn = relayState;
-  if (turnCfg) { $('#turnServer').value = turnCfg.server || ''; $('#turnUser').value = turnCfg.user || ''; $('#turnPass').value = turnCfg.pass || ''; }
-  const turnMsg = (k, bad) => { const m = $('#turnMsg'); m.textContent = T(k); m.classList.toggle('bad', !!bad); m.classList.toggle('ok', !bad && k !== 'relay_testing'); };
-  $('#btnTurnSave').onclick = async () => {
-    const cfg = { server: $('#turnServer').value.trim(), user: $('#turnUser').value.trim(), pass: $('#turnPass').value };
-    if (!cfg.server) { turnMsg('relay_need_server', true); return; }
-    const b = $('#btnTurnSave'); b.disabled = true; turnMsg('relay_testing');
-    let ok = false; try { ok = await testTurn(cfg); } catch (e) { console.warn(e); }
-    b.disabled = false;
-    if (!ok) { turnMsg('relay_fail', true); return; }
-    store.set('ls_turn', cfg);
-    reloadWith('relay_on', role === 'guest' ? hostId : '');   // 重新加载后用新的中转设置连接
-  };
-  $('#btnTurnClear').onclick = () => {
-    $('#turnServer').value = $('#turnUser').value = $('#turnPass').value = '';
-    if (!turnCfg) { $('#turnMsg').textContent = ''; return; }
-    store.del('ls_turn'); reloadWith('relay_off', role === 'guest' ? hostId : '');
-  };
   document.querySelectorAll('.btnRename').forEach(b => { b.onclick = rename; });
   renderMe();
 
@@ -1063,7 +1007,7 @@ function bind() {
     document.title = T('title');
     if (noticeKey) showNotice();
     $('#feed').innerHTML = '';
-    render(); renderPeers(); setStatus(); renderHostWarn(); renderMe(); if (relayStateFn) relayStateFn();
+    render(); renderPeers(); setStatus(); renderHostWarn(); renderMe();
   };
 }
 
@@ -1093,7 +1037,7 @@ render();
 renderPeers();
 setStatus();
 loadStoredBlobs();
-loadTurn().then(startPeer);
+startPeer();
 setInterval(() => {
   if (document.hidden) return;
   if (role === 'guest') { pingAll(); if (!openConns().length) connectHost(); }
