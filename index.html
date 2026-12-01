@@ -131,7 +131,7 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 .langbtn:hover{filter:brightness(.97)}
 .lang-pending body{visibility:hidden}
 .foot{color:var(--muted);font-size:12px;text-align:center;margin:8px 0 0;line-height:1.7}
-.role-host .guest-only,.role-guest .host-only,.is-mobile .desktop-only,.is-desktop .mobile-label{display:none!important}
+.role-host .guest-only,.role-guest .host-only,.is-mobile .desktop-only,.is-desktop .mobile-label,.is-desktop .mobile-only{display:none!important}
 </style>
 </head>
 <body>
@@ -151,7 +151,7 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
       <textarea id="txt" rows="3" data-i18n-ph="ph_text" placeholder="粘贴链接或输入文字…" enterkeyhint="send"></textarea>
       <div class="row">
         <button class="btn" id="btnFile" type="button">📎 <span class="desktop-only" data-i18n="btn_file_desktop">选文件</span><span class="mobile-label" data-i18n="btn_file_mobile">照片/文件</span></button>
-        <button class="btn" id="btnPull" type="button">📋 <span class="host-only" data-i18n="btn_send_clip">发送剪贴板</span><span class="guest-only" data-i18n="btn_pull_clip">取电脑剪贴板</span></button>
+        <button class="btn" id="btnPull" type="button">📋 <span class="host-only" data-i18n="btn_send_clip">发送剪贴板</span><span class="guest-only" id="pullLabel" data-i18n="btn_pull_clip">取电脑剪贴板</span></button>
         <button class="btn primary" id="btnSend" type="button" data-i18n="btn_send">发送</button>
       </div>
       <p class="hint desktop-only" data-i18n="hint_composer">回车发送，Shift+回车换行 · 文件可以直接拖进窗口 · Ctrl+V 可以粘贴截图或文件</p>
@@ -165,7 +165,8 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
     <p class="foot">
       <span data-i18n-html="foot_p2p">内容通过 WebRTC 在两台设备之间<b>点对点加密直传</b>，不会存到任何服务器。</span><br>
       <span class="guest-only"><span data-i18n="foot_guest">离开 Safari 后连接会断开，回来会自动重连；断开期间发的内容会在连上后自动补发。</span><br></span>
-      <span class="host-only"><span data-i18n="foot_host">这个页面要一直开着（可以放在后台），手机才能连上。</span><br></span>
+      <span class="host-only desktop-only"><span data-i18n="foot_host">这个页面要一直开着（可以放在后台），手机才能连上。</span><br></span>
+      <span class="host-only mobile-only"><span data-i18n="foot_host_mobile">这台手机要停在这个页面上（切到别的 App 或锁屏会断开，回来会自动重连）。</span><br></span>
       <a href="https://github.com/Cccccbt/lanshare" target="_blank" rel="noopener">GitHub</a> · <span id="ver"></span>
     </p>
   </section>
@@ -194,7 +195,7 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 
     <div class="card guest-only">
       <div class="guest">
-        <div class="gi">💻</div>
+        <div class="gi" id="gIcon">💻</div>
         <div class="gt"><b id="gName">电脑</b><span id="gState">连接中…</span></div>
         <button class="linkbtn" id="btnUnpair" type="button" data-i18n="unpair">解除配对</button>
       </div>
@@ -214,13 +215,13 @@ code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:br
 <div class="toast" id="toast"></div>
 
 <script src="vendor/peerjs.min.js"></script>
-<script src="i18n.js?v=3"></script>
+<script src="i18n.js?v=5"></script>
 <script>
 // Mac 上快捷键是 ⌘
 if (/Mac/.test(navigator.platform) && !(navigator.maxTouchPoints > 1)) { var hc = document.querySelector('[data-i18n="hint_composer"]'); if (hc) hc.dataset.i18n = 'hint_composer_mac'; }
 I18N.apply();
 </script>
-<script src="qr.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="qr.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

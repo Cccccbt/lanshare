@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-const VERSION = '1.2';
+const VERSION = '1.4';
 const $ = s => document.querySelector(s);
 const T = (k, v) => I18N.t(k, v);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -95,6 +95,8 @@ const DEV_KEYS = { Windows: 'dev_windows', 'Windows 电脑': 'dev_windows', Andr
   Linux: 'dev_linux', computer: 'dev_computer', '电脑': 'dev_computer', phone: 'dev_phone', '手机': 'dev_phone',
   device: 'dev_device', '设备': 'dev_device', other: 'dev_other', '对方': 'dev_other' };
 const dn = n => { n = String(n || 'device'); return DEV_KEYS[n] ? T(DEV_KEYS[n]) : n; };
+// 放在句子里的设备名（英文里是 “the computer” 这种小写形式）
+const dnS = n => { n = String(n || 'device'); return DEV_KEYS[n] ? T(DEV_KEYS[n] + '_s') : n; };
 const isPhoneName = n => /iPhone|iPad|Android|手机|phone/i.test(n || '');
 const DID = store.get('ls_did', '') || (() => { const d = rid(12); store.set('ls_did', d); return d; })();
 
@@ -123,6 +125,7 @@ const hostId = pairing ? pairing.host : '';
 const role = hostId ? 'guest' : 'host';
 if (role === 'guest' && hashHost !== hostId) history.replaceState(null, '', cleanUrl() + '#c=' + hostId);
 if (role === 'host' && hashHost && !repairOffer) history.replaceState(null, '', cleanUrl());
+const openedOwnLink = !!hashHost && hashHost === myHostId;
 document.documentElement.classList.add('role-' + role, IS_MOBILE ? 'is-mobile' : 'is-desktop');
 
 const pairUrl = () => location.origin + cleanUrl() + '#c=' + myHostId;
@@ -131,9 +134,9 @@ function forgetHost(h) {
   store.set('ls_unpaired', unpairedFrom);
 }
 // 页面刷新后显示一条提示
-function flash(msg) { try { sessionStorage.setItem('ls_flash', msg); } catch (e) {} }
-function reloadWith(msg, hash) {
-  if (msg) flash(msg);
+function flash(msg, vars) { try { sessionStorage.setItem('ls_flash', JSON.stringify({ k: msg, v: vars || null })); } catch (e) {} }
+function reloadWith(msg, hash, vars) {
+  if (msg) flash(msg, vars);
   history.replaceState(null, '', cleanUrl() + (hash ? '#c=' + hash : ''));
   location.reload();
 }
@@ -183,7 +186,7 @@ items.forEach(it => {   // 页面刷新后，没发完/没收完的文件就失�
 });
 const blobs = new Map();      // id -> {blob, url}
 const outFiles = new Map();   // id -> File（这次打开页面后发出的文件）
-let unread = 0, noticeKey = '';
+let unread = 0, noticeKey = null;
 
 function saveItems() {
   store.set('ls_items', items.slice(0, MAX_ITEMS).map(it => { const c = Object.assign({}, it); delete c.progress; return c; }));
@@ -237,7 +240,7 @@ function statusText(it) {
     return '';
   }
   switch (it.status) {
-    case 'waiting': return T(role === 'host' ? 'st_waiting_host' : 'st_waiting_guest');
+    case 'waiting': return role === 'host' ? T('st_waiting_host') : T('st_waiting_guest', { name: hostName() });
     case 'sending': return T('st_sending', { p: pct });
     case 'sent': return T('st_sent');
     case 'delivered': return T('st_delivered');
@@ -303,18 +306,18 @@ function render() {
 }
 
 // ---------- 复制 / 打开 / 分享 ----------
-function copyText(t) {
+function copyText(t, okKey) {
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(t).then(() => toast(T('copied')), () => legacyCopy(t));
-  } else legacyCopy(t);
+    navigator.clipboard.writeText(t).then(() => toast(T(okKey || 'copied')), () => legacyCopy(t, okKey));
+  } else legacyCopy(t, okKey);
 }
-function legacyCopy(t) {
+function legacyCopy(t, okKey) {
   const ta = document.createElement('textarea');
   ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:-9999px;font-size:16px';
   document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
   ta.remove();
-  toast(T(ok ? 'copied' : 'copy_failed'), !ok);
+  toast(T(ok ? (okKey || 'copied') : 'copy_failed'), !ok);
 }
 function downloadBlob(id, name) {
   const b = blobs.get(id); if (!b) return;
@@ -373,7 +376,7 @@ function onPeerError(err) {
   }
   if (type === 'unavailable-id') {             // 刚刷新，服务器还没释放旧连接；或者另一个标签页也开着
     idTakenTries++;
-    if (idTakenTries > 6) { fatal = 'fatal_dup_tab'; setStatus(); return; }
+    if (idTakenTries > 36) { fatal = 'fatal_dup_tab'; setStatus(); return; }
     setTimeout(startPeer, 2500); return;
   }
   if (type === 'browser-incompatible') { fatal = 'fatal_browser'; setStatus(); return; }
@@ -456,7 +459,7 @@ function removeDevice(did) {
 
 // 手机端：自己解除配对。在线就当场告诉电脑；不在线就记下来，等电脑在线时再通知
 async function unpairSelf() {
-  if (!confirm(T('confirm_unpair'))) return;
+  if (!confirm(T('confirm_unpair', { name: hostName() }))) return;
   const live = openConns()[0];
   let acked = false;
   if (live) {
@@ -469,7 +472,7 @@ async function unpairSelf() {
   if (!acked) { notices.push({ host: hostId, did: DID, key: pairing.key || '', t: Date.now() }); saveNotices(); }
   forgetHost(hostId);
   pairing = null; savePairing();
-  reloadWith(acked ? 'flash_unpaired_synced' : 'flash_unpaired_pending');
+  reloadWith(acked ? 'flash_unpaired_synced' : 'flash_unpaired_pending', '', { name: hostRaw() });
 }
 
 // 把离线时的“解除配对”补发给对方（任何时候页面开着都会尝试）
@@ -537,7 +540,9 @@ function onData(st, d) {
 function handleMsg(st, m) {
   switch (m.t) {
     case 'hello':
-      st.name = String(m.name || st.name).slice(0, 40); renderPeers(); setStatus(); break;
+      st.name = String(m.name || st.name).slice(0, 40);
+      if (role === 'guest' && pairing && pairing.name !== st.name) { pairing.name = st.name; savePairing(); }
+      renderPeers(); setStatus(); break;
     case 'ping': send(st, { t: 'pong' }); break;
     case 'pong': break;
     case 'text': {
@@ -567,7 +572,7 @@ function handleMsg(st, m) {
       break;
     }
     case 'clip-req': answerClipRequest(st); break;
-    case 'notice': toast(m.code && I18N.has('notice_' + m.code) ? T('notice_' + m.code) : String(m.text || ''), !!m.bad); break;
+    case 'notice': toast(m.code && I18N.has('notice_' + m.code) ? T('notice_' + m.code, { name: dnS(st.name) }) : String(m.text || ''), !!m.bad); break;
     // ---- 配对同步 ----
     case 'paired':        // 电脑发来这台设备的配对密钥
       if (role === 'guest' && pairing) { pairing.key = String(m.key || ''); pairing.name = st.name; savePairing(); }
@@ -586,7 +591,7 @@ function handleMsg(st, m) {
       if (role === 'guest') {
         forgetHost(hostId);
         pairing = null; savePairing();
-        reloadWith(m.reason === 'reset' ? 'flash_reset' : 'flash_removed');
+        reloadWith(m.reason === 'reset' ? 'flash_reset' : 'flash_removed', '', { name: st.name });
       }
       break;
   }
@@ -719,19 +724,27 @@ async function sendClipboard() {
 }
 async function answerClipRequest(st) {
   if (!document.hasFocus()) {
-    send(st, { t: 'notice', bad: true, code: 'clip_bg', text: T('notice_clip_bg') });
+    send(st, { t: 'notice', bad: true, code: 'clip_bg', text: T('notice_clip_bg', { name: dnS(ME) }) });
     return;
   }
   try {
     const r = await readClipboard();
-    if (!r) { send(st, { t: 'notice', bad: true, code: 'clip_empty', text: T('notice_clip_empty') }); return; }
+    if (!r) { send(st, { t: 'notice', bad: true, code: 'clip_empty', text: T('notice_clip_empty', { name: dnS(ME) }) }); return; }
     if (r.text) sendText(r.text.trim()); else sendFiles([r.file]);
   } catch (e) {
-    send(st, { t: 'notice', bad: true, code: 'clip_denied', text: T('notice_clip_denied') });
+    send(st, { t: 'notice', bad: true, code: 'clip_denied', text: T('notice_clip_denied', { name: dnS(ME) }) });
   }
 }
 
 // ---------- 状态显示 ----------
+// 扫码连上的那台设备（可能是电脑，也可能是另一台手机）
+function hostRaw() { const live = openConns(); return (live.length && live[0].name) || (pairing && pairing.name) || 'computer'; }
+const hostName = () => dnS(hostRaw());
+function showNotice() {
+  const v = Object.assign({}, noticeKey.v || {});
+  if (v.name) v.name = dnS(v.name);
+  $('#noticeText').textContent = T(noticeKey.k, v); $('#notice').hidden = false;
+}
 function setStatus() {
   const s = $('#status'), label = s.querySelector('span');
   const live = openConns();
@@ -743,15 +756,18 @@ function setStatus() {
     else text = T(Object.keys(devices).length ? 's_wait_open' : 's_wait_scan');
   } else {
     if (live.length) { ok = true; text = T('s_connected', { names: dn(live[0].name) }); }
-    else if (hostOffline) text = T('s_host_off');
-    else text = T('s_connecting');
+    else if (hostOffline) text = T('s_host_off', { name: hostName() });
+    else text = T('s_connecting', { name: hostName() });
   }
   s.classList.toggle('ok', ok); s.classList.toggle('bad', !ok && (!!fatal || hostOffline));
   label.textContent = text;
   const f = $('#fatal'); f.hidden = !fatal; f.textContent = fatal ? T(fatal) : '';
   if (role === 'guest') {
-    $('#gState').textContent = T(live.length ? 'g_connected' : hostOffline ? 'g_host_off' : 'g_connecting');
-    $('#gName').textContent = dn(live.length ? live[0].name : (pairing && pairing.name) || 'computer');
+    $('#gState').textContent = T(live.length ? 'g_connected' : hostOffline ? 'g_host_off' : 'g_connecting', { name: hostName() });
+    $('#gName').textContent = dn(hostRaw());
+    const phoneHost = isPhoneName(hostRaw());
+    $('#gIcon').textContent = phoneHost ? '📱' : '💻';
+    const pl = $('#pullLabel'); pl.dataset.i18n = phoneHost ? 'btn_pull_clip_phone' : 'btn_pull_clip'; pl.textContent = T(pl.dataset.i18n);
     $('#gHelp').hidden = !!live.length;
   }
   $('#mobileHostHint').hidden = !(role === 'host' && IS_MOBILE && !live.length);
@@ -781,7 +797,7 @@ function bind() {
     const t = ta.value;
     if (!t.trim()) { ta.focus(); return; }
     sendText(t.trim()); ta.value = '';
-    if (!openConns().length) toast(T(role === 'host' ? 'toast_not_connected_host' : 'toast_not_connected_guest'));
+    if (!openConns().length) toast(role === 'host' ? T('toast_not_connected_host') : T('toast_not_connected_guest', { name: hostName() }));
   };
   $('#btnSend').onclick = doSend;
   ta.addEventListener('keydown', e => {
@@ -792,9 +808,9 @@ function bind() {
   $('#btnPull').onclick = () => {
     if (role === 'host') { sendClipboard(); return; }
     const live = openConns();
-    if (!live.length) { toast(T('toast_no_pc'), true); return; }
+    if (!live.length) { toast(T('toast_no_pc', { name: hostName() }), true); return; }
     send(live[0], { t: 'clip-req' });
-    toast(T('toast_asking_clip'));
+    toast(T('toast_asking_clip', { name: hostName() }));
   };
   $('#btnClear').onclick = () => {
     if (!items.length) return;
@@ -843,7 +859,14 @@ function bind() {
   if (role === 'host') {
     $('#qr').innerHTML = QR.svg(pairUrl());
     $('#pairLink').textContent = pairUrl();
-    $('#btnCopyLink').onclick = () => copyText(pairUrl());
+    // 手机上用系统分享（AirDrop、信息、微信…），电脑上复制；都会说明这个链接是干什么的
+    const canShareLink = IS_MOBILE && !!navigator.share;
+    if (canShareLink) { const bl = $('#btnCopyLink'); bl.dataset.i18n = 'share_link'; bl.textContent = T('share_link'); }
+    $('#btnCopyLink').onclick = () => {
+      if (canShareLink) {
+        navigator.share({ title: 'LanShare', text: T('share_text'), url: pairUrl() }).catch(e => { if (e && e.name !== 'AbortError') copyText(pairUrl(), 'copied_link'); });
+      } else copyText(pairUrl(), 'copied_link');
+    };
     $('#btnNewQr').onclick = async () => {
       if (!confirm(T('confirm_new_qr'))) return;
       for (const st of openConns()) send(st, { t: 'unpaired', reason: 'reset' });
@@ -867,8 +890,9 @@ function bind() {
     };
     $('#btnNoRepair').onclick = () => { $('#repairCard').hidden = true; history.replaceState(null, '', cleanUrl() + (role === 'guest' ? '#c=' + hostId : '')); };
   }
-  let msg = ''; try { msg = sessionStorage.getItem('ls_flash') || ''; sessionStorage.removeItem('ls_flash'); } catch (e) {}
-  if (msg) { noticeKey = msg; $('#noticeText').textContent = T(msg); $('#notice').hidden = false; }
+  let msg = null; try { const raw = sessionStorage.getItem('ls_flash'); sessionStorage.removeItem('ls_flash'); if (raw) { try { msg = JSON.parse(raw); } catch (e) { msg = { k: raw }; } } } catch (e) {}
+  if (msg && msg.k) { noticeKey = msg; showNotice(); }
+  else if (openedOwnLink) { noticeKey = { k: 'own_link' }; showNotice(); }
   $('#btnNoticeX').onclick = () => { $('#notice').hidden = true; };
 
   // 电脑端设置
@@ -911,7 +935,7 @@ function bind() {
   $('#btnLang').onclick = () => {
     I18N.set(I18N.lang === 'zh' ? 'en' : 'zh');
     document.title = T('title');
-    if (noticeKey) $('#noticeText').textContent = T(noticeKey);
+    if (noticeKey) showNotice();
     $('#feed').innerHTML = '';
     render(); renderPeers(); setStatus();
   };

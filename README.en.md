@@ -24,6 +24,8 @@ The page follows your browser's language. Use the 中文 / EN button in the top-
 2. On your **phone**, point the camera at the QR code (on Android you can also use Chrome or Google Lens) and tap the link. A green dot at the top means you're connected.
 3. Either side can now type text, paste links, or pick photos and files. The other side receives them right away.
 
+**Phone to phone works too** (iPhone and Android can be mixed): open the site on one phone to show a QR code and scan it with the other. Keep the page open on both phones; switching apps disconnects, and it reconnects when you come back.
+
 You only pair once. Next time, just open the site on both devices and they reconnect automatically.
 Add the page to your home screen to open it with one tap: on iPhone, Safari **Share → Add to Home Screen**; on Android, Chrome menu **→ Add to Home screen**.
 
