@@ -55,7 +55,30 @@ The two devices must be able to **reach each other directly**.
 - ⚠️ Different networks (e.g. phone on cellular, computer at home): sometimes works, depending on both routers
 - ❌ School, office, hotel and other public Wi-Fi: usually blocks devices from reaching each other
 
-When a direct connection fails, a relay (TURN) server is normally needed. The public relays PeerJS used to provide **have been shut down**, and there's currently no free relay that works without signing up, so there's no relay for now. When the devices can't connect, the page says so and suggests what to try instead of spinning forever.
+When a direct connection fails, a relay (TURN) server is needed. The public relays PeerJS used to provide **have been shut down**, and the free relays that need no sign-up don't work anymore either, so you need to **sign up for a free relay service yourself** and enter it under **Relay server** on the page (see the guide below). Without a relay, the page tells you when the devices can't connect instead of spinning forever.
+
+## Relay server setup
+
+Only needed when the devices **can't connect**, e.g. on school, office or public Wi-Fi. Set it up **once on the computer**; the phone doesn't need it. The account details stay in that computer's browser and are never uploaded.
+
+### Recommended: ExpressTURN (free, 1,000 GB per month)
+
+1. Sign up at <https://www.expressturn.com/signup> and log in.
+2. In the dashboard, find three things: the **server address**, the **username** (turn_username) and the **password** (turn_password).
+3. Open LanShare on the computer and expand **Relay server (optional)** on the right:
+   - Server: the address shown in the dashboard, e.g. `relay1.expressturn.com:3478`
+   - Username and password: copy them from the dashboard
+4. Click **Save and test**. When you see the green “Relay server is on”, you're done. From then on, when the devices can't connect directly, traffic goes through the relay, still end-to-end encrypted.
+
+The free plan only uses port 3478. If a network blocks that port too, the test fails; try Metered below instead.
+
+### Alternative: Metered Open Relay (free, 20 GB per month)
+
+1. Sign up at <https://dashboard.metered.ca> and choose the free Open Relay.
+2. On the TURN Server page, click **Add Credential**, then **Show ICE Servers Array**, and copy the whole block (it starts with `[`).
+3. In LanShare's **Relay server** settings, paste the whole block into the **Server** field, leave username and password empty, and click **Save and test**.
+
+The free allowance is only used when traffic actually goes through the relay. On the same home Wi-Fi the devices connect directly and use none of it.
 - The pairing link in the QR code acts as the **key**. Don't share it. If you think it leaked, click **New QR code**.
 
 ## Notes
